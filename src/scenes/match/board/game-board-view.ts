@@ -176,6 +176,7 @@ import { getHeroPortraitLayers } from '../../../visual-components/assets/hero-po
 import { premiumHeroPortrait } from '../../../visual-components/assets/hero-portrait-textures'
 import { hasPremiumHeroPortrait } from '../../../visual-components/hero-portrait-appearance'
 import type { PlayerStatsStore } from '../../../application/contracts/player-stats-store'
+import type { RankMedalTextures } from '../../../visual-components/assets/rank-medals'
 import { HERO_POWER_CARD_CANVAS, HeroPowerCardView } from './hero-power-presentation'
 import { WeaponView } from './weapon-view'
 import { prebuildWeaponOutlineShape } from './weapon-outline-shape'
@@ -287,6 +288,8 @@ export interface GameBoardViewOptions {
   readonly healingAssets?: HealingAssets
   readonly heroAssets: HeroAssets
   readonly playerStats?: PlayerStatsStore
+  /** Rank-medal textures for the corner nameplates (constructed matches only). */
+  readonly rankMedals?: RankMedalTextures
   readonly renderer: Renderer
   readonly cursor?: CursorManager | null
   readonly logger?: RendererLogger
@@ -327,6 +330,18 @@ interface MulliganResolutionBatch {
   readonly events: readonly OpeningMatchEvent[]
   readonly decision?: AiActionDecision
   readonly completedAt?: number
+}
+
+type EffectOutcome = Extract<OpeningMatchEvent, { type: 'effect-resolved' }>
+
+function freezeTarget(event: OpeningMatchEvent): string | undefined {
+  if (
+    event.type === 'effect-resolved' &&
+    event.action === 'freeze' &&
+    typeof event.data?.target === 'string'
+  )
+    return event.data.target
+  return undefined
 }
 
 /** Turn-control timing for AI scheduling. */
@@ -522,6 +537,9 @@ export class GameBoardView extends Actor {
   private readonly vfxImpactShake = new ImpactShakeController(this, this.animationScope)
   private vfxResolutionId: string | undefined
   private readonly presentedVfxGroups = new Set<string>()
+  /** Shields the current artwork from snapshots committed ahead of presentation. */
+  private readonly pendingFreezes = new Map<string, Set<EffectOutcome>>()
+  private readonly freezePlayback = new Map<EffectOutcome, Promise<void>>()
   /** Hosts discard flights above the hand, HUD, and summons. */
   private readonly discardFlightLayer = new Container()
   private readonly deckLayer = new Container()
@@ -538,12 +556,14 @@ export class GameBoardView extends Actor {
   private readonly heroViews = new Map<PlayerId, HeroView>()
   /** One face-up hero power card per player, right of the hero portraits. */
   private readonly heroPowerViews = new Map<PlayerId, HeroPowerView>()
-  private readonly logger: RendererLogger
+  private logger: RendererLogger
   private session!: GameBoardSession
   private aiController!: AiTurnController
   private aiMulliganResolution: Promise<MulliganResolutionBatch | null> | null = null
   private aiMulliganStartedAt = 0
   private aiTurnRunning = false
+  /** Bumped when the board switches to a freshly restarted match. */
+  private matchEpoch = 0
   /**
    * The domain accepts commands immediately; only their Pixi work is queued.
    * Keeping this separate from input is what lets players act through effects.
@@ -578,6 +598,7 @@ export class GameBoardView extends Actor {
       }
     const before = this.match.getState()
     const result = this.session.dispatch(command)
+    if (result.accepted) this.trackPendingFreezes(result.events)
     if (
       result.accepted &&
       result.events.some(
@@ -614,6 +635,12 @@ export class GameBoardView extends Actor {
       try {
         return await present()
       } finally {
+        // A job can fail before reaching its resolution events (such as during preview).
+        for (const outcomes of this.pendingFreezes.values()) {
+          for (const outcome of outcomes) {
+            if (outcome.revision === state.revision) this.releaseFreeze(outcome)
+          }
+        }
         this.activePresentationState = null
         this.releaseRandomSpellPresentation(state.revision)
       }
@@ -1160,6 +1187,7 @@ export class GameBoardView extends Actor {
     )
     this.gameplayLayer.addChild(this.questZoneView)
     this.gameplayLayer.addChild(this.turnLayer)
+    this.gameplayLayer.addChild(this.hud.nameplateLayer)
     this.gameplayLayer.addChild(this.mulligan.layer)
     // Local dealt cards travel above the dimmer. Remote mulligan flights stay
     // in the remote hand layer so both the mesh and its card remain dimmed.
@@ -1439,6 +1467,7 @@ export class GameBoardView extends Actor {
       [this.secretZoneView, MATCH_LAYERS.badges],
       [this.questZoneView, MATCH_LAYERS.badges],
       [this.turnLayer, MATCH_LAYERS.hud],
+      [this.hud.nameplateLayer, MATCH_LAYERS.nameplate],
       [this.travelLayer, MATCH_LAYERS.mulliganTravel],
       [this.summonLayer, MATCH_LAYERS.summons],
       [this.vfxPresenter.layer, MATCH_LAYERS.effects],
@@ -1697,6 +1726,11 @@ export class GameBoardView extends Actor {
     this.createOpeningLayer(initialState)
     this.mulligan.createLayer()
     this.createTurnControls(initialState)
+    this.hud.mountNameplates({
+      rank: this.options.playerStats?.getRank() ?? null,
+      showRank: this.options.route.mode === undefined,
+      medals: this.options.rankMedals
+    })
 
     if (this.options.gameAssets.arrowBody) {
       this.attackLine.setBodyTexture(this.options.gameAssets.arrowBody)
@@ -1724,6 +1758,7 @@ export class GameBoardView extends Actor {
   async playOpeningReveal(): Promise<void> {
     if (this.openingRevealStarted) return
     this.openingRevealStarted = true
+    const epoch = this.matchEpoch
     if (this.match.getState().phase === 'turns') {
       this.startInitialTurn()
       return
@@ -1737,29 +1772,222 @@ export class GameBoardView extends Actor {
       ease: 'sine.inOut'
     })
     await completeTimeline(reveal)
-    if (this.destroyed) return
+    if (this.destroyed || this.matchEpoch !== epoch) return
     await this.wait(OPENING_TIMING.versusHold)
+    if (this.destroyed || this.matchEpoch !== epoch) return
     await Promise.all([
       ...[...this.heroViews.entries()].map(([participantId, view]) =>
         this.animateHeroToBoard(view, this.heroBoardPlacement(participantId))
       ),
       this.fadeTo(this.openingLayer, 0, OPENING_TIMING.heroSettle)
     ])
+    if (this.destroyed || this.matchEpoch !== epoch) return
     this.openingLayer.visible = false
+    this.hud.nameplateLayer.visible = true
     this.setHeroHealthVisible(true)
     this.remoteHandLayer.visible = true
     await this.wait(OPENING_TIMING.boardPause)
+    if (this.destroyed || this.matchEpoch !== epoch) return
     if (this.match.getState().phase === 'mulligan') {
-      await this.presentMulligan()
+      await this.presentMulligan(epoch)
       return
     }
 
-    await this.completeLocalMulliganPresentation()
+    await this.completeLocalMulliganPresentation(epoch)
+    if (this.destroyed || this.matchEpoch !== epoch) return
     this.startInitialTurn()
+  }
+
+  /**
+   * Resets the mounted board to the pre-turn-one mulligan of a new session.
+   * Every warmed resource (board, heroes, hero powers, decks, HUD, history
+   * shell, 3D controls, aura fields, artwork) is retained, so no view rebuild
+   * or asset warmup happens; only match state and opening cards are swapped.
+   */
+  async restartMatch(runtime: {
+    readonly session: GameBoardSession
+    readonly controller: AiTurnController
+    readonly logger: RendererLogger
+  }): Promise<void> {
+    await this.waitForPresentationIdle()
+    if (this.destroyed) return
+    this.matchEpoch += 1
+    this.logger = runtime.logger
+
+    // Retire the old match: stop AI work and cancel every in-flight interaction.
+    this.aiController?.dispose()
+    this.unsubscribeAttention?.()
+    this.unsubscribeAttention = undefined
+    this.aiAttention.clear()
+    this.aiAttentionReady = false
+    this.aiTurnRunning = false
+    this.turnInProgress = false
+    this.presentAiAttention(null)
+    for (const back of [...this.attentionMotions.keys()])
+      this.stopRemoteAttentionMotion(back)
+    this.cancelCombatDrag()
+    this.deselectAttacker(false, false)
+    this.combat.clearCombatPreview()
+    this.cancelHeroPowerTargeting()
+    this.cardPlay.cancelCardTargeting()
+    this.cardPlay.clearCardChoiceOverlay()
+    this.targetGestures.clear()
+    this.cardPlacementTapGuard.clear()
+    this.cardChoiceInputGate.clear()
+    this.cancelBoardObjectSelection()
+    this.clearPassiveInspection()
+    this.cardSelectionOverlay.clear()
+    this.destroyBoardCardPreview()
+    this.destroyHeroPowerPreview()
+    this.pendingEffectTarget = null
+    this.pendingBoardPointer = null
+    this.tradeInProgress = false
+    this.attackLine.clear()
+    this.options.cursor?.setOverrideVariant(null)
+    this.options.cursor?.setContextVariant(null)
+    this.options.cursor?.setTargeting(false)
+
+    // Clear board objects and any motion still flying between zones.
+    for (const view of [...this.localMinionViews, ...this.remoteMinionViews])
+      this.removeMinionView(view)
+    this.boardPositions.clear()
+    for (const [participantId, view] of [...this.weaponViews])
+      this.removeWeaponView(participantId, view)
+    for (const animation of [...this.drawAnimations]) animation.dispose()
+    this.drawAnimations.clear()
+    for (const visual of [...this.deckMotionVisuals]) visual.dispose()
+    this.deckMotionVisuals.clear()
+    this.deckMotionBodies.clear()
+    for (const body of [...this.deckAdditionBodies])
+      if (!body.destroyed) body.destroy({ children: true })
+    this.deckAdditionBodies.clear()
+    this.deckAdditionOrigins.clear()
+    for (const slot of [...this.activeDepartureSlots])
+      if (!slot.destroyed) slot.destroy({ children: true })
+    this.activeDepartureSlots.clear()
+    for (const slot of [...this.activeSummonSlots]) slot.disposePlayableOutline()
+    this.activeSummonSlots.clear()
+
+    // Drop presentation snapshots, VFX bookkeeping, and stale result state.
+    this.presentedVfxGroups.clear()
+    this.pendingFreezes.clear()
+    this.freezePlayback.clear()
+    this.vfxResolutionId = undefined
+    this.randomSpellRevision = null
+    this.randomSpellState = null
+    this.activePresentationState = null
+    this.resolutionPresentationDepth = 0
+    for (const resolve of this.resolutionIdleWaiters.splice(0)) resolve()
+    this.matchResultShown = false
+    this.matchResultPending = null
+    this.matchResultOverlay.reset()
+    this.matchBackdropLayer.filters = []
+    this.matchResultBlurFilter?.destroy()
+    this.matchResultBlurFilter = null
+    this.matchResultGrayscaleFilter?.destroy()
+    this.matchResultGrayscaleFilter = null
+    this.matchBackdropLayer.eventMode = 'passive'
+    this.opponentLeftShown = false
+    this.combatInProgress = false
+    this.historyPreviewDesaturated = false
+    this.badgePreviewDesaturated = false
+
+    // Bind the new engine session and its AI runtime.
+    this.session = runtime.session
+    this.aiController = runtime.controller
+    this.unsubscribeAttention = runtime.controller.onAttention((value) =>
+      this.aiAttention.offer(value)
+    )
+    const state = this.match.getState()
+    const localPlayer = this.findPlayer(state, this.localParticipantId)
+    const remotePlayer = this.findPlayer(state, this.remoteParticipantId)
+
+    // Re-seed cosmetic appearance from the fresh starting decks.
+    this.premiumAppearance.reset()
+    for (const participant of this.options.route.setup.participants) {
+      const deck = this.options.decks.find(
+        (candidate) => candidate.id === participant.deckId
+      )
+      if (deck)
+        this.premiumAppearance.setStartingDeck(participant.participantId, deck.cards)
+    }
+    this.premiumAppearance.rememberState(state)
+    for (const player of state.players)
+      this.premiumAppearance.setHeroPowerPremium(
+        player.participantId,
+        this.heroPowerPremiumFor(player)
+      )
+    this.refreshHeroPremiumAppearance()
+    this.hud.setNameplateRank(
+      this.options.playerStats?.getRank() ?? null,
+      this.options.route.mode === undefined
+    )
+
+    // Heroes stay on the board (no opening choreography) with fresh stats.
+    for (const player of state.players) {
+      const view = this.heroViews.get(player.participantId)
+      if (!view) continue
+      const placement = this.heroBoardPlacement(player.participantId)
+      applyPlacement(view, placement)
+      view.setBaseScale(placement.scale?.x ?? 1)
+      view.setFrozen(isFrozen(player.hero.frozenUntilTurn, state.turnNumber))
+      view.setImmune(player.hero.immune === true)
+      view.setTransientImmune(false)
+      view.setSelected(false)
+      view.setAttackWarning(false)
+      view.setAiAttention(false)
+      view.setHoverAura(false)
+      view.setTargetingOutline(false)
+      view.setCanAttack(false)
+    }
+    this.syncBoardHeroPresentation(state)
+    this.setHeroHealthVisible(true)
+    this.openingLayer.visible = false
+    this.openingContent.alpha = 0
+    this.heroLayer.alpha = 1
+    this.openingRevealStarted = true
+    this.remoteHandLayer.visible = true
+    this.travelLayer.zIndex = MATCH_LAYERS.travel
+    this.hand.layer.zIndex = MATCH_LAYERS.hand
+    this.turnLayer.visible = false
+
+    // Re-deal the opening hands into a clean mulligan presentation.
+    this.hand.clear()
+    this.mulligan.reset()
+    this.revealedOpeningQuestParticipants.clear()
+    this.pendingDeckSecretCounts.clear()
+    this.historyView?.clear()
+    this.remoteBackCount = 0
+    this.bindRemoteHand(remotePlayer.hand)
+    for (const back of this.remoteBacks) {
+      gsap.killTweensOf(back)
+      gsap.killTweensOf(back.scale)
+      back.alpha = 0
+    }
+    await this.createInitialLocalCards(localPlayer.hand.map(cloneCard))
+    if (this.destroyed) return
+    this.syncTurnHud(state)
+    this.syncTurnControls(state)
+    this.syncSecrets(state)
+    this.aiMulliganStartedAt = performance.now()
+    this.aiMulliganResolution = this.resolveAiMulligan(
+      this.aiController.chooseMulligan()
+    )
+  }
+
+  /** Dims the restarted board for the mulligan while the scene fades back in. */
+  async presentRestartedMulliganIntro(): Promise<void> {
+    await this.presentMulliganIntro()
+  }
+
+  /** Deals the restarted match's opening hands once the scene is visible. */
+  async dealRestartedMulligan(): Promise<void> {
+    await this.dealMulliganCards()
   }
 
   private async prepareStartedMatch(): Promise<void> {
     this.openingLayer.visible = false
+    this.hud.nameplateLayer.visible = true
     for (const [participantId, view] of this.heroViews) {
       const placement = this.heroBoardPlacement(participantId)
       applyPlacement(view, placement)
@@ -2940,7 +3168,11 @@ export class GameBoardView extends Actor {
     const displayedAttack = state.activePlayerId === ownerId ? getHeroAttack(player) : 0
     // Health and armor advance with presentation events, not input/HUD refreshes.
     view.setAttack(displayedAttack)
-    view.setFrozen(isFrozen(player.hero.frozenUntilTurn, state.turnNumber))
+    this.syncFrozenOverlay(
+      view,
+      `${ownerId}:hero`,
+      isFrozen(player.hero.frozenUntilTurn, state.turnNumber)
+    )
     view.setImmune(player.hero.immune === true)
     view.setWindfury(heroHasWindfury(state, player))
     const heroAttackerId = `${ownerId}:hero`
@@ -3656,6 +3888,7 @@ export class GameBoardView extends Actor {
   private async scheduleAiTurn(): Promise<void> {
     if (this.aiTurnRunning) return
     this.aiTurnRunning = true
+    const epoch = this.matchEpoch
     const startDecision = () => {
       const startedAt = performance.now()
       let completedAt = startedAt
@@ -3670,9 +3903,10 @@ export class GameBoardView extends Actor {
     try {
       if (overlapEnabled) nextDecision = startDecision()
       await this.wait(TURN_TIMING.aiTurnDelay)
-      while (!this.destroyed) {
+      while (!this.destroyed && this.matchEpoch === epoch) {
         await this.waitForResolutionIdle()
-        if (!this.turnLayer.visible || this.destroyed) return
+        if (!this.turnLayer.visible || this.destroyed || this.matchEpoch !== epoch)
+          return
         const state = this.match.getState()
         if (
           state.phase !== 'turns' ||
@@ -3687,6 +3921,7 @@ export class GameBoardView extends Actor {
         const pending = nextDecision ?? startDecision()
         nextDecision = undefined
         const decision = await pending.promise
+        if (this.destroyed || this.matchEpoch !== epoch) return
         this.aiAttentionReady = false
         this.aiAttention.clear()
         if (this.destroyed) return
@@ -4302,9 +4537,18 @@ export class GameBoardView extends Actor {
     return remoteHandMetrics(count)
   }
 
-  private async presentMulligan(): Promise<void> {
-    if (this.destroyed) return
+  private async presentMulligan(epoch = this.matchEpoch): Promise<void> {
+    await this.presentMulliganIntro(epoch)
+    await this.dealMulliganCards(epoch)
+  }
+
+  private async presentMulliganIntro(epoch = this.matchEpoch): Promise<void> {
+    if (this.destroyed || this.matchEpoch !== epoch) return
     await this.mulligan.present()
+  }
+
+  private async dealMulliganCards(epoch = this.matchEpoch): Promise<void> {
+    if (this.destroyed || this.matchEpoch !== epoch) return
     const localCommonCount =
       this.localPlayerNumber === 2 ? 3 : this.mulligan.initialCardCount
     const remoteCommonCount = this.remotePlayerNumber === 2 ? 3 : this.remoteBackCount
@@ -4312,12 +4556,15 @@ export class GameBoardView extends Actor {
       this.mulligan.dealInitialCards(0, localCommonCount),
       this.dealRemoteCards(0, remoteCommonCount)
     ])
+    if (this.destroyed || this.matchEpoch !== epoch) return
     if (this.localPlayerNumber === 2) {
       await this.mulligan.presentPlayerTwoAnnouncement()
+      if (this.destroyed || this.matchEpoch !== epoch) return
       await this.mulligan.dealInitialCards(3, 4, OPENING_TIMING.playerTwoFourthCard)
     } else {
       await this.dealRemoteCards(3, 4, OPENING_TIMING.playerTwoFourthCard)
     }
+    if (this.destroyed || this.matchEpoch !== epoch) return
     this.mulligan.enableSelection()
   }
 
@@ -4344,6 +4591,7 @@ export class GameBoardView extends Actor {
   }
 
   private async confirmMulligan(): Promise<void> {
+    const epoch = this.matchEpoch
     const selectedIds = this.mulligan.beginConfirmation(
       this.hand.entries.map((entry) => entry.slot)
     )
@@ -4373,10 +4621,11 @@ export class GameBoardView extends Actor {
     await this.enqueuePresentation(result.state, () =>
       this.presentResolutionEvents([localMulliganEvent])
     )
+    if (this.destroyed || this.matchEpoch !== epoch) return
 
     const presentationReadyAt = performance.now()
     const aiMulligan = await (this.aiMulliganResolution ?? Promise.resolve(null))
-    if (this.destroyed) return
+    if (this.destroyed || this.matchEpoch !== epoch) return
     if (aiMulligan?.decision && aiMulligan.completedAt !== undefined) {
       this.aiController.recordTiming(aiMulligan.decision, {
         decisionMs: aiMulligan.completedAt - this.aiMulliganStartedAt,
@@ -4398,9 +4647,11 @@ export class GameBoardView extends Actor {
       (event): event is MulliganResolvedEvent => event.type === 'mulligan-resolved'
     )
     if (remoteMulliganEvent) await this.presentRemoteMulligan(remoteMulliganEvent)
+    if (this.destroyed || this.matchEpoch !== epoch) return
     await this.wait(OPENING_TIMING.handoffPause)
-    if (this.destroyed) return
-    await this.completeLocalMulliganPresentation()
+    if (this.destroyed || this.matchEpoch !== epoch) return
+    await this.completeLocalMulliganPresentation(epoch)
+    if (this.destroyed || this.matchEpoch !== epoch) return
 
     const localTransitionEvents = result.events.filter(
       (event) => event.type !== 'mulligan-resolved'
@@ -4410,6 +4661,7 @@ export class GameBoardView extends Actor {
         this.presentResolutionEvents(localTransitionEvents)
       )
     }
+    if (this.destroyed || this.matchEpoch !== epoch) return
     const remoteTransitionEvents = aiMulligan.events.filter(
       (event) => event.type !== 'mulligan-resolved'
     )
@@ -4418,17 +4670,19 @@ export class GameBoardView extends Actor {
         this.presentResolutionEvents(remoteTransitionEvents)
       )
     }
+    if (this.destroyed || this.matchEpoch !== epoch) return
 
     await this.mulligan.hide()
   }
 
   private async resolveAiMulligan(
-    decisionPromise: ReturnType<AiTurnController['chooseMulligan']>
+    decisionPromise: ReturnType<AiTurnController['chooseMulligan']>,
+    epoch = this.matchEpoch
   ): Promise<MulliganResolutionBatch | null> {
     try {
-      while (!this.destroyed) {
+      while (!this.destroyed && this.matchEpoch === epoch) {
         const decision = await decisionPromise
-        if (this.destroyed) return null
+        if (this.destroyed || this.matchEpoch !== epoch) return null
         const state = this.match.getState()
         if (this.findPlayer(state, this.remoteParticipantId).mulliganConfirmed)
           return { state, events: [] }
@@ -4439,7 +4693,7 @@ export class GameBoardView extends Actor {
           }
           if (state.phase !== 'mulligan') return null
           await this.waitForResolutionIdle()
-          if (this.destroyed) return null
+          if (this.destroyed || this.matchEpoch !== epoch) return null
           decisionPromise = this.aiController.chooseMulligan()
           continue
         }
@@ -4462,13 +4716,13 @@ export class GameBoardView extends Actor {
         }
       }
     } catch (error) {
-      if (!this.destroyed) {
+      if (!this.destroyed && this.matchEpoch === epoch) {
         this.logger.warn('[Game AI] mulligan loop error', error)
         if (this.aiController.isAbandoned) {
           this.showOpponentLeft()
           return null
         }
-        return this.resolveAiMulligan(this.aiController.chooseMulligan())
+        return this.resolveAiMulligan(this.aiController.chooseMulligan(), epoch)
       }
     }
     return null
@@ -4484,6 +4738,7 @@ export class GameBoardView extends Actor {
     events: readonly OpeningMatchEvent[],
     alreadyPresented?: OpeningMatchEvent
   ): Promise<void> {
+    this.trackPendingFreezes(events)
     this.premiumAppearance.observe(events)
     this.resolutionPresentationDepth += 1
     const previousSecretCounts = new Map(this.pendingDeckSecretCounts)
@@ -4579,6 +4834,12 @@ export class GameBoardView extends Actor {
         }
       }
     } finally {
+      for (const event of events) {
+        if (event.type === 'effect-resolved' && event.action === 'freeze') {
+          this.releaseFreeze(event)
+          this.freezePlayback.delete(event)
+        }
+      }
       this.pendingDeckSecretCounts.clear()
       for (const [id, count] of previousSecretCounts)
         this.pendingDeckSecretCounts.set(id, count)
@@ -5497,6 +5758,11 @@ export class GameBoardView extends Actor {
     this.syncSecrets(this.presentationState())
     const data = event.data
     if (!data) return
+    if (event.action === 'freeze') {
+      await this.freezePlayback.get(event)
+      this.showFreeze(event)
+      return
+    }
     const targetId = typeof data.target === 'string' ? data.target : undefined
     const target = targetId ? this.findEffectTargetView(targetId) : null
     const numberData = (key: string): number | undefined =>
@@ -5652,6 +5918,50 @@ export class GameBoardView extends Actor {
     }
   }
 
+  private trackPendingFreezes(events: readonly OpeningMatchEvent[]): void {
+    for (const event of events) {
+      if (event.type !== 'effect-resolved') continue
+      const target = freezeTarget(event)
+      if (!target) continue
+      let outcomes = this.pendingFreezes.get(target)
+      if (!outcomes) this.pendingFreezes.set(target, (outcomes = new Set()))
+      outcomes.add(event)
+    }
+  }
+
+  private releaseFreeze(outcome: EffectOutcome): boolean {
+    const target = freezeTarget(outcome)
+    if (!target) return false
+    const outcomes = this.pendingFreezes.get(target)
+    if (!outcomes?.delete(outcome)) return false
+    if (!outcomes.size) this.pendingFreezes.delete(target)
+    return true
+  }
+
+  private showFreeze(outcome: EffectOutcome): void {
+    const target = freezeTarget(outcome)
+    if (this.destroyed || !target || !this.releaseFreeze(outcome)) return
+    const view = this.findEffectTargetView(target)?.view
+    if ((view instanceof HeroView || view instanceof MinionView) && !view.destroyed)
+      view.setFrozen(true)
+  }
+
+  private syncFrozenOverlay(
+    view: CombatView,
+    target: string,
+    frozen: boolean,
+    settledRevision?: number
+  ): void {
+    const pending = this.pendingFreezes.get(target)
+    if (
+      pending &&
+      (settledRevision === undefined ||
+        [...pending].some((outcome) => outcome.revision <= settledRevision))
+    )
+      return
+    view.setFrozen(frozen)
+  }
+
   private async presentEffectVfx(
     event: Extract<OpeningMatchEvent, { type: 'effect-vfx-started' }>
   ): Promise<void> {
@@ -5692,23 +6002,55 @@ export class GameBoardView extends Actor {
           (event.targetInstanceId ? [event.targetInstanceId] : [])
       }
     ]
+    const freezeCompletions = new Map<EffectOutcome, Promise<void>[]>()
     let played = false
-    await Promise.all(
+    const play = (
+      targets: readonly string[],
+      ...args: Parameters<MatchVfxPresenter['play']>
+    ): Promise<void> => {
+      const outcomes = event.vfxGroupId
+        ? targets.flatMap((id) =>
+            [...(this.pendingFreezes.get(id) ?? [])].filter(
+              (outcome) => outcome.vfxGroupId === event.vfxGroupId
+            )
+          )
+        : []
+      if (!outcomes.length) {
+        played = true
+        return this.vfxPresenter.play(...args)
+      }
+      try {
+        const playback = this.vfxPresenter.start(...args)
+        if (!playback) return Promise.resolve()
+        played = true
+        for (const outcome of outcomes) {
+          const completions = freezeCompletions.get(outcome)
+          if (completions) completions.push(playback.completion)
+          else freezeCompletions.set(outcome, [playback.completion])
+        }
+        return playback.impact
+      } catch (error) {
+        this.logger.warn('[Game] freeze visual could not start', error)
+        return Promise.resolve()
+      }
+    }
+    const impacts = Promise.all(
       visuals.flatMap((visual) => {
         const template = getVfxTemplate(visual.vfxId)
         if (!template) {
           this.logger.warn('Unknown VFX effect: ' + visual.vfxId)
           return []
         }
+        const targets = [...new Set(visual.targetInstanceIds)]
         if (template.family === 'aoe' || template.family === 'heal-aoe') {
-          played = true
           return [
-            this.vfxPresenter.play(
+            play(
+              targets,
               template,
               event.controllerId === this.localParticipantId,
               undefined,
               undefined,
-              [...new Set(visual.targetInstanceIds)].flatMap((id) => {
+              targets.flatMap((id) => {
                 const view = this.findEffectTargetView(id)?.view
                 if (!view) return []
                 const point = this.vfxPresenter.layer.toLocal(view.getGlobalPosition())
@@ -5732,21 +6074,27 @@ export class GameBoardView extends Actor {
           : source
             ? [source]
             : []
-        return [...new Set(visual.targetInstanceIds)].flatMap((id) => {
+        return targets.flatMap((id) => {
           const target = pointFor(id)
           if (!target) return []
-          return sources.map((missileSource) => {
-            played = true
-            return this.vfxPresenter.play(
+          return sources.map((missileSource) =>
+            play(
+              [id],
               template,
               event.controllerId === this.localParticipantId,
               missileSource,
               target
             )
-          })
+          )
         })
       })
     )
+    // Reveal the ice when its visual ends even if a triggered animation is underway.
+    for (const [outcome, completions] of freezeCompletions) {
+      const playback = Promise.all(completions).then(() => this.showFreeze(outcome))
+      this.freezePlayback.set(outcome, playback)
+    }
+    await impacts
     if (played && event.vfxGroupId) this.presentedVfxGroups.add(event.vfxGroupId)
   }
 
@@ -5832,7 +6180,12 @@ export class GameBoardView extends Actor {
         view.setTaunt(markers.taunt)
         view.setEnraged(markers.enraged)
         view.setDivineShield(markers.divineShield)
-        view.setFrozen(isFrozen(minion.frozenUntilTurn, state.turnNumber))
+        this.syncFrozenOverlay(
+          view,
+          view.instanceId,
+          isFrozen(minion.frozenUntilTurn, state.turnNumber),
+          this.activePresentationState === state ? state.revision : undefined
+        )
         view.setAbilityEffects(markers)
         view.setPendingDestruction(hasPendingMinionDestruction(minion))
         view.setStealth(markers.stealth)
@@ -5870,8 +6223,17 @@ export class GameBoardView extends Actor {
 
   /** Reconciles hero stats after queued resolution visuals have completed. */
   private syncBoardHeroPresentation(state: OpeningMatchState): void {
-    for (const player of state.players)
+    for (const player of state.players) {
       this.syncHeroPresentation(state, player.participantId)
+      const view = this.heroViews.get(player.participantId)
+      if (view)
+        this.syncFrozenOverlay(
+          view,
+          `${player.participantId}:hero`,
+          isFrozen(player.hero.frozenUntilTurn, state.turnNumber),
+          this.activePresentationState === state ? state.revision : undefined
+        )
+    }
   }
 
   /** Keeps the facedown hero-zone markers derived from authoritative secret state. */
@@ -7653,10 +8015,9 @@ export class GameBoardView extends Actor {
           taunt: markers.taunt,
           enraged: markers.enraged,
           divineShield: markers.divineShield,
-          frozen: isFrozen(
-            event.minion.frozenUntilTurn,
-            this.presentationState().turnNumber
-          ),
+          frozen:
+            !this.pendingFreezes.has(event.minion.instanceId) &&
+            isFrozen(event.minion.frozenUntilTurn, this.presentationState().turnNumber),
           stealth: markers.stealth,
           deathrattle: markers.deathrattle,
           poisonous: markers.poisonous,
@@ -7724,7 +8085,9 @@ export class GameBoardView extends Actor {
       existing.setTaunt(existingMarkers.taunt)
       existing.setEnraged(existingMarkers.enraged)
       existing.setDivineShield(existingMarkers.divineShield)
-      existing.setFrozen(
+      this.syncFrozenOverlay(
+        existing,
+        event.minion.instanceId,
         isFrozen(event.minion.frozenUntilTurn, this.presentationState().turnNumber)
       )
       existing.setAbilityEffects(existingMarkers)
@@ -9039,7 +9402,10 @@ export class GameBoardView extends Actor {
     )
   }
 
-  private async completeLocalMulliganPresentation(): Promise<void> {
+  private async completeLocalMulliganPresentation(
+    epoch = this.matchEpoch
+  ): Promise<void> {
+    if (this.destroyed || this.matchEpoch !== epoch) return
     const allSlots = this.hand.entries.map((entry) => entry.slot)
     this.hand.setReflowing(true)
     // Keep the hand transition above the dimmer until it finishes fading.
@@ -9053,9 +9419,11 @@ export class GameBoardView extends Actor {
       positionDuration: OPENING_TIMING.cardDeal,
       scaleDuration: OPENING_TIMING.cardDeal
     })
+    if (this.destroyed || this.matchEpoch !== epoch) return
     this.hand.setReflowing(false)
     this.hand.activate()
     await this.mulligan.dismiss()
+    if (this.destroyed || this.matchEpoch !== epoch) return
     this.hand.layer.zIndex = MATCH_LAYERS.hand
     this.travelLayer.zIndex = MATCH_LAYERS.travel
   }
@@ -9812,7 +10180,9 @@ export class GameBoardView extends Actor {
       view.setTaunt(markers.taunt)
       view.setEnraged(markers.enraged)
       view.setDivineShield(markers.divineShield)
-      view.setFrozen(
+      this.syncFrozenOverlay(
+        view,
+        minionPlayed.minion.instanceId,
         isFrozen(minionPlayed.minion.frozenUntilTurn, this.match.getState().turnNumber)
       )
       view.setAbilityEffects(markers)
@@ -10027,6 +10397,8 @@ export class GameBoardView extends Actor {
     for (const back of this.attentionMotions.keys())
       this.stopRemoteAttentionMotion(back)
     this.heroDestruction.dispose()
+    this.pendingFreezes.clear()
+    this.freezePlayback.clear()
     this.vfxPresenter.dispose()
     this.vfxImpactShake.dispose()
     this.artworkWarmup?.dispose()
@@ -10485,5 +10857,11 @@ export class GameBoardView extends Actor {
     if (this.resolutionPresentationDepth === 0 && this.randomSpellRevision === null)
       return Promise.resolve()
     return new Promise((resolve) => this.resolutionIdleWaiters.push(resolve))
+  }
+
+  /** Lets every queued presentation finish before the match state is swapped. */
+  private async waitForPresentationIdle(): Promise<void> {
+    while (!this.destroyed && this.presentationQueue.busy) await this.wait(0)
+    await this.waitForResolutionIdle()
   }
 }

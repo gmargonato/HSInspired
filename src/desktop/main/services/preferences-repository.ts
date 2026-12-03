@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
+  DEFAULT_AI_DIFFICULTY,
   parseGraphicsEnabled,
   parseAiDifficulty,
   parseAiCheatsEnabled,
@@ -31,6 +32,20 @@ function isNodeError(error: unknown): error is NodeJS.ErrnoException {
   return error instanceof Error && 'code' in error
 }
 
+function readAiDifficulty(preferences: Record<string, unknown>): AiDifficulty {
+  if (preferences.version === PREFERENCES_FILE_VERSION) {
+    const difficulty = preferences.aiDifficulty
+    if (difficulty === 'auto' || difficulty === 'easy' || difficulty === 'expert')
+      return difficulty
+  }
+  if (preferences.version === 2) {
+    if (preferences.aiMode === 'hardware') return 'easy'
+    if (preferences.aiMode === 'hardware-v2' || preferences.aiMode === 'api')
+      return 'expert'
+  }
+  return DEFAULT_AI_DIFFICULTY
+}
+
 function clonePreferences(preferences: Preferences): Preferences {
   return {
     enable3dElements: preferences.enable3dElements,
@@ -56,7 +71,7 @@ export class PreferencesRepository {
     return clonePreferences(
       this.preferences ?? {
         lastPlayedDeckId: null,
-        aiDifficulty: 'expert',
+        aiDifficulty: DEFAULT_AI_DIFFICULTY,
         cursorScale: 1,
         enable3dElements: true,
         enableShadows: true,
@@ -124,14 +139,7 @@ export class PreferencesRepository {
             parsed.cursorScale <= 1
               ? parsed.cursorScale
               : 1,
-          aiDifficulty:
-            parsed.version === PREFERENCES_FILE_VERSION
-              ? parsed.aiDifficulty === 'easy'
-                ? 'easy'
-                : 'expert'
-              : parsed.version === 2 && parsed.aiMode === 'hardware'
-                ? 'easy'
-                : 'expert'
+          aiDifficulty: readAiDifficulty(parsed)
         }
       } catch {
         console.warn('Saved preferences were invalid; using safe defaults.')

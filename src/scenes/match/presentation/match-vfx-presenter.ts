@@ -51,7 +51,12 @@ interface VfxVisual {
   dispose(): void
 }
 
-/** Plays one saved visual while the presentation queue waits only for impact. */
+export interface MatchVfxPlayback {
+  readonly impact: Promise<void>
+  readonly completion: Promise<void>
+}
+
+/** Plays one saved visual and exposes impact and timeline completion. */
 export class MatchVfxPresenter {
   readonly layer = new Container()
   private readonly active = new Set<ActiveEffect>()
@@ -79,6 +84,19 @@ export class MatchVfxPresenter {
     target?: PointData,
     affectedTargets: readonly FireAoeTarget[] = []
   ): Promise<void> {
+    return (
+      this.start(template, controllerIsLocal, source, target, affectedTargets)
+        ?.impact ?? Promise.resolve()
+    )
+  }
+
+  start(
+    template: VfxTemplate,
+    controllerIsLocal: boolean,
+    source?: PointData,
+    target?: PointData,
+    affectedTargets: readonly FireAoeTarget[] = []
+  ): MatchVfxPlayback | null {
     const visual: VfxVisual | null =
       template.family === 'heal-aoe' || template.family === 'heal-target'
         ? this.makeHealing(template, controllerIsLocal, source, target, affectedTargets)
@@ -87,7 +105,7 @@ export class MatchVfxPresenter {
             ? this.makeMissile(template, source, target)
             : null
           : this.makeAoe(template, controllerIsLocal, affectedTargets)
-    if (!visual) return Promise.resolve()
+    if (!visual) return null
     const seconds =
       visual.duration ??
       (template.family === 'missile' ? template.tuning.durationMs / 1000 : 0)
@@ -99,7 +117,11 @@ export class MatchVfxPresenter {
       )
     const clock = { progress: 0 }
     const timeline = this.timeline()
-    return new Promise((resolve) => {
+    let resolveCompletion!: () => void
+    const completion = new Promise<void>((resolve) => {
+      resolveCompletion = resolve
+    })
+    const impact = new Promise<void>((resolve) => {
       let finished = false
       let impactResolved = false
       const resolveImpact = (): void => {
@@ -112,9 +134,13 @@ export class MatchVfxPresenter {
         finish: () => {
           if (finished) return
           finished = true
-          visual.dispose()
-          this.active.delete(active)
-          resolveImpact()
+          try {
+            visual.dispose()
+          } finally {
+            this.active.delete(active)
+            resolveImpact()
+            resolveCompletion()
+          }
         }
       }
       this.active.add(active)
@@ -139,6 +165,7 @@ export class MatchVfxPresenter {
         impactSeconds
       )
     })
+    return { impact, completion }
   }
 
   dispose(): void {

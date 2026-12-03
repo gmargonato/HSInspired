@@ -134,6 +134,17 @@ export class MatchResultOverlay extends Container {
     this.retryReward = retry
   }
 
+  /** Hides the overlay and drops the previous match's presentation. */
+  reset(): void {
+    this.visible = false
+    this.eventMode = 'static'
+    this.continuationRequested = false
+    this.heroLayer
+      .removeChildren()
+      .forEach((child) => child.destroy({ children: true }))
+    this.setReward(0)
+  }
+
   private readonly handleContinue = (event: FederatedPointerEvent): void => {
     if (event.button !== 0 || this.continuationRequested) return
     this.continuationRequested = true

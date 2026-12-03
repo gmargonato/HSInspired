@@ -165,6 +165,25 @@ export class GameHandView {
     this.layer.destroy({ children: true })
   }
 
+  /** Removes and destroys every hand entry for a restarted match. */
+  clear(): void {
+    this.cachedRestTransforms = null
+    this.localHoveredSlot = null
+    this.reflowing = false
+    this.hoverRefreshPending = true
+    while (this.handEntries.length > 0) {
+      const entry = this.handEntries[this.handEntries.length - 1]!
+      this.drag.invalidate(entry.slot)
+      this.handEntries.pop()
+      if (entry.slot.destroyed) continue
+      this.animations.kill(entry.slot)
+      this.animations.kill(entry.slot.scale)
+      entry.slot.removeFromParent()
+      entry.slot.disposePlayableOutline()
+      entry.slot.destroy({ children: true })
+    }
+  }
+
   clearHover(): void {
     this.hoverRefreshPending = true
     if (this.localHoveredSlot === null) return

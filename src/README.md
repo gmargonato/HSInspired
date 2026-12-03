@@ -276,7 +276,11 @@ See [AGENTS.md](../AGENTS.md) for ownership rules and
 [the source-layout tracker](../docs/source-layout.md) for the move inventory,
 validation results, and remaining adjacent issues.
 
-AI difficulty is a local resource preset, persisted as `aiDifficulty: easy | expert`.
+AI difficulty is persisted as `aiDifficulty: auto | easy | expert`. Auto is the
+default when no difficulty is saved. In Constructed, Auto adds two seconds to the
+opponent's turn budget per rank from 10 seconds at Rank 25 to 58 seconds at Rank 1
+and 60 seconds in Legend. In Arena and Tavern Brawl, Auto uses the Expert budget.
+Easy and Expert use fixed budgets of 10 and 60 seconds.
 The game creates its decision engine in `scenes/match`, without an Electron AI bridge.
 The desktop bridge still owns preferences, saved decks, match logs and other native
 services. Legacy preferences migrate `hardware` to Easy and `hardware-v2`/`api` to

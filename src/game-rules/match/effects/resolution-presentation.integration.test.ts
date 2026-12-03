@@ -1730,6 +1730,68 @@ describe('explicit action VFX', () => {
     expect(r.events.indexOf(cue)).toBeLessThan(r.events.indexOf(outcome))
   })
 
+  it.each(['basic_frostbolt', 'classic_blizzard'])(
+    '%s links damage and freeze to the same visual',
+    (cardId) => {
+      const f = damagePhaseFixture(cardId)
+      const first = f.summon('basic_chillwind_yeti')
+      const second = f.summon('basic_chillwind_yeti')
+      const result = f.play(cardId === 'basic_frostbolt' ? first : undefined)
+      const [cue] = cues(result.events)
+      const targets = cardId === 'basic_frostbolt' ? [first] : [first, second]
+      const freezes = result.events.filter(
+        (event) => event.type === 'effect-resolved' && event.action === 'freeze'
+      )
+      expect(freezes).toMatchObject(
+        targets.map((target) => ({
+          data: { target: target.instanceId },
+          vfxGroupId: cue!.vfxGroupId
+        }))
+      )
+    }
+  )
+
+  it('links Ice Walker’s Inspire freeze to Fireblast on the same target', () => {
+    const s = createMatchScenario({ secondHeroId: 'jaina' })
+    s.confirmBothMulligans()
+    const self = s.match.getState().activePlayerId!
+    const enemy = s.participants.find((id) => id !== self)!
+    expect(
+      s.match.dispatch({
+        type: 'dev-set-mana',
+        participantId: self,
+        available: 10,
+        maximum: 10
+      }).accepted
+    ).toBe(true)
+    expect(
+      s.match.dispatch({
+        type: 'dev-summon-minion',
+        participantId: self,
+        cardId: 'knights_of_the_frozen_throne_ice_walker'
+      }).accepted
+    ).toBe(true)
+    const result = s.match.dispatch({
+      type: 'use-hero-power',
+      participantId: self,
+      target: { kind: 'hero', participantId: enemy }
+    })
+    expect(result.accepted).toBe(true)
+    const [cue] = cues(result.events)
+    expect(cue).toMatchObject({
+      vfxId: 'fire-missile-small',
+      targetInstanceIds: [`${enemy}:hero`]
+    })
+    expect(
+      result.events.find(
+        (event) => event.type === 'effect-resolved' && event.action === 'freeze'
+      )
+    ).toMatchObject({
+      data: { target: `${enemy}:hero` },
+      vfxGroupId: cue!.vfxGroupId
+    })
+  })
+
   it('Flamestrike stays AoE for one shielded target and skips an empty board', () => {
     const f = damagePhaseFixture('basic_flamestrike')
     expect(cues(f.play().events)).toHaveLength(0)

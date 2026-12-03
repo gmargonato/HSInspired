@@ -10,6 +10,7 @@ export interface PlayerStatsStore {
   load(): Promise<void>
   getWins(classId: ClassId): number
   getTavernBrawlWins(): number
+  /** Current-season rank, including rollover since the last persisted snapshot. */
   getRank(): ConstructedRankSnapshot
   pendingSeasonReward(): Promise<SeasonRewardReceipt | null>
   claimSeasonReward(id: string): Promise<SeasonRewardReceipt>

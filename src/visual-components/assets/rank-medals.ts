@@ -1,7 +1,11 @@
+import type { Texture } from 'pixi.js'
 import type { ConstructedRankSnapshot } from '../../desktop/contracts/ipc/player-stats'
 import { RANK_MEDAL_ASSET_KEYS, type DeckSelectionAssets } from './index'
 
 export type RankMedalAssetKey = (typeof RANK_MEDAL_ASSET_KEYS)[number]
+
+/** The medal textures alone, without the rest of the deck-selection bundle. */
+export type RankMedalTextures = Readonly<Record<RankMedalAssetKey, Texture>>
 
 const MEDAL_KEYS_BY_RANK: Readonly<Record<number, RankMedalAssetKey>> =
   Object.fromEntries(
@@ -25,8 +29,17 @@ export function getRankMedalAssetKey(rank: ConstructedRankSnapshot): RankMedalAs
 }
 
 export function getRankMedalTexture(
-  assets: DeckSelectionAssets,
+  assets: RankMedalTextures,
   rank: ConstructedRankSnapshot
-): DeckSelectionAssets[RankMedalAssetKey] {
+): Texture {
   return assets[getRankMedalAssetKey(rank)]
+}
+
+/** Copies the rank-medal textures out of the deck-selection bundle. */
+export function pickRankMedalTextures(
+  assets: DeckSelectionAssets
+): RankMedalTextures {
+  const textures = {} as Record<RankMedalAssetKey, Texture>
+  for (const key of RANK_MEDAL_ASSET_KEYS) textures[key] = assets[key]
+  return textures
 }

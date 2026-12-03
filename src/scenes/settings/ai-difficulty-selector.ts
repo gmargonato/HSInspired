@@ -15,7 +15,12 @@ import type { MenuSettingsAssets } from '../../visual-components/assets'
 import { Button } from '../../visual-components/controls/button'
 import { SETTINGS_LAYOUT } from './settings-layout'
 
-const DIFFICULTIES: readonly AiDifficulty[] = ['easy', 'expert']
+const DIFFICULTY_LABELS = {
+  auto: 'Auto',
+  easy: 'Easy',
+  expert: 'Expert'
+} as const satisfies Record<AiDifficulty, string>
+const DIFFICULTIES: readonly AiDifficulty[] = ['auto', 'easy', 'expert']
 const OPTION_HEIGHT = SETTINGS_LAYOUT.aiDifficultyOption.size.height
 
 type DifficultyOption = {
@@ -23,8 +28,8 @@ type DifficultyOption = {
   readonly background: Graphics
 }
 
-function difficultyLabel(difficulty: AiDifficulty): string {
-  return difficulty === 'easy' ? 'Easy' : 'Expert'
+export function difficultyLabel(difficulty: AiDifficulty): string {
+  return DIFFICULTY_LABELS[difficulty]
 }
 
 /** Saves the difficulty for future matches without changing the current match. */

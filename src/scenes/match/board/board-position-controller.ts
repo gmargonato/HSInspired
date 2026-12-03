@@ -241,6 +241,11 @@ export class BoardPositionController {
 
   dispose(): void {
     this.disposed = true
+    this.clear()
+  }
+
+  /** Drops both rows' membership and reservations for a restarted match. */
+  clear(): void {
     for (const shift of [...this.shifts.values()]) shift.cancel()
     this.moving.clear()
     for (const row of Object.values(this.rows)) {

@@ -6584,17 +6584,18 @@
     "keywords": [],
     "effects": [
       {
-        "trigger": "on-card-played",
-        "event": {
-          "type": "first-minion-played-this-turn",
-          "controller": "self"
+        "trigger": "aura",
+        "condition": {
+          "type": "player-has-not-played-minion-this-turn"
         },
         "actions": [
           {
             "action": "change-cost",
             "target": {
-              "type": "card",
-              "selection": "event-target"
+              "controller": "self",
+              "type": "minion-card",
+              "zone": "hand",
+              "selection": "all"
             },
             "amount": -1
           }

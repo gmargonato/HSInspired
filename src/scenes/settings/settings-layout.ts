@@ -129,8 +129,8 @@ export const SETTINGS_LAYOUT = {
   ),
   aiDifficultyOptions: placement(
     { x: 1092, y: 456 },
-    { width: 240, height: 104 },
-    { anchor: TOP_LEFT, note: 'Two-row Easy and Expert difficulty dropdown.' }
+    { width: 240, height: 156 },
+    { anchor: TOP_LEFT, note: 'Auto, Easy, and Expert difficulty dropdown.' }
   ),
   aiDifficultyOption: placement(
     { x: 20, y: 26 },

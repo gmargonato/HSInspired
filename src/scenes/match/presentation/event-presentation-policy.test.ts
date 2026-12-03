@@ -143,10 +143,42 @@ describe('missile presentation lifecycle', () => {
     const template = getVfxTemplateLibrary().templates.find(
       (t) => t.id === 'fire-missile'
     )!
-    const playing = presenter.play(template, true, { x: 0, y: 0 }, { x: 100, y: 100 })
+    const playing = presenter.start(template, true, { x: 0, y: 0 }, { x: 100, y: 100 })!
     presenter.dispose()
-    await playing
+    await Promise.all([playing.impact, playing.completion])
     expect(visual.dispose).toHaveBeenCalledOnce()
+  })
+
+  it('signals completion after impact particles finish', async () => {
+    const timeline = gsap.timeline({ paused: true })
+    const presenter = new MatchVfxPresenter(
+      { burnNoise: Texture.EMPTY, playSpotlight1: Texture.EMPTY },
+      () => timeline
+    )
+    const visual = {
+      duration: 2,
+      impactSeconds: 0.5,
+      update: vi.fn(),
+      dispose: vi.fn()
+    }
+    vi.spyOn(
+      presenter as unknown as { makeMissile(): typeof visual },
+      'makeMissile'
+    ).mockReturnValue(visual)
+    const template = getVfxTemplateLibrary().templates.find(
+      (t) => t.id === 'frost-missile-small'
+    )!
+    const playing = presenter.start(template, true, { x: 0, y: 0 }, { x: 100, y: 100 })!
+    const complete = vi.fn()
+    const completed = playing.completion.then(complete)
+    timeline.time(0.5, false)
+    await playing.impact
+    expect(complete).not.toHaveBeenCalled()
+    timeline.progress(1, false)
+    await completed
+    expect(visual.dispose).toHaveBeenCalledOnce()
+    expect(complete).toHaveBeenCalledOnce()
+    presenter.dispose()
   })
 })
 

@@ -379,6 +379,16 @@ export class MatchHistoryView extends Actor {
     this.clearHover()
   }
 
+  /** Empties the rail and preview for a restarted match. */
+  clear(): void {
+    this.model.clear()
+    this.offset = 0
+    this.hoveredIndex = null
+    this.setHoverSuppressed(false)
+    this.close()
+    this.renderRail()
+  }
+
   private close(): void {
     this.activeId = null
     this.previewSequence++

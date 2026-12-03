@@ -1,10 +1,6 @@
 import { expertSearchSummary } from './expert-search-summary'
 import { partialExpertWorld, type ExpertWorldRequest } from './expert-ai-world-runner'
 import { rankExpertCandidateWorlds } from './expert-ai-consensus'
-import {
-  LOCAL_AI_RESOURCE_PROFILES,
-  type LocalAiDifficulty
-} from './local-ai-resources'
 import { createOpeningMatchFromCheckpoint } from '../../../game-rules/match/opening-match'
 import type { AiCandidateUpdate } from './ai-attention-controller'
 import {
@@ -2973,10 +2969,10 @@ export class ExpertAiDecisionApi implements AiDecisionApi {
   }
 }
 
-/** Both difficulties share the Expert engine and differ only in search resources. */
+/** All difficulties use the Expert engine with the match's search budget. */
 export function createLocalAiDecisionApi(
   session: GameBoardSession,
-  difficulty: LocalAiDifficulty
+  budget: ExpertAiBudget
 ): ExpertAiDecisionApi {
   return new ExpertAiDecisionApi(
     session,
@@ -2984,6 +2980,6 @@ export function createLocalAiDecisionApi(
     undefined,
     undefined,
     undefined,
-    LOCAL_AI_RESOURCE_PROFILES[difficulty]
+    budget
   )
 }

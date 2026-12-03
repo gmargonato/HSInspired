@@ -114,14 +114,14 @@ describe('PreferencesRepository', () => {
     }
   })
 
-  it('starts with no last played deck when no file exists', async () => {
+  it('defaults to Auto and no last played deck when no file exists', async () => {
     const { repository } = await createRepository()
 
     expect(await repository.get()).toEqual({
       lastPlayedDeckId: null,
       enable3dElements: true,
       enableShadows: true,
-      aiDifficulty: 'expert',
+      aiDifficulty: 'auto',
       aiCheatsEnabled: true,
       cursorScale: 1
     })
@@ -180,35 +180,38 @@ describe('PreferencesRepository', () => {
     })
   })
 
-  it('persists Expert AI difficulty across repository reloads', async () => {
-    const { repository, filePath } = await createRepository()
+  it.each(['auto', 'easy', 'expert'] as const)(
+    'persists %s AI difficulty across repository reloads',
+    async (aiDifficulty) => {
+      const { repository, filePath } = await createRepository()
 
-    await repository.set({
-      lastPlayedDeckId: 'deck-123',
-      enable3dElements: true,
-      enableShadows: true,
-      aiDifficulty: 'expert',
-      aiCheatsEnabled: true,
-      cursorScale: 1
-    })
+      await repository.set({
+        lastPlayedDeckId: 'deck-123',
+        enable3dElements: true,
+        enableShadows: true,
+        aiDifficulty,
+        aiCheatsEnabled: true,
+        cursorScale: 1
+      })
 
-    expect(JSON.parse(await readFile(filePath, 'utf8'))).toMatchObject({
-      enable3dElements: true,
-      enableShadows: true,
-      version: 3,
-      aiDifficulty: 'expert',
-      aiCheatsEnabled: true,
-      cursorScale: 1
-    })
-    expect(await new PreferencesRepository(filePath).get()).toEqual({
-      lastPlayedDeckId: 'deck-123',
-      enable3dElements: true,
-      enableShadows: true,
-      aiDifficulty: 'expert',
-      aiCheatsEnabled: true,
-      cursorScale: 1
-    })
-  })
+      expect(JSON.parse(await readFile(filePath, 'utf8'))).toMatchObject({
+        enable3dElements: true,
+        enableShadows: true,
+        version: 3,
+        aiDifficulty,
+        aiCheatsEnabled: true,
+        cursorScale: 1
+      })
+      expect(await new PreferencesRepository(filePath).get()).toEqual({
+        lastPlayedDeckId: 'deck-123',
+        enable3dElements: true,
+        enableShadows: true,
+        aiDifficulty,
+        aiCheatsEnabled: true,
+        cursorScale: 1
+      })
+    }
+  )
 
   it('ignores the retired deck strategy preference while preserving current settings', async () => {
     const { repository, filePath } = await createRepository()
@@ -293,7 +296,7 @@ describe('PreferencesRepository', () => {
       lastPlayedDeckId: null,
       enable3dElements: true,
       enableShadows: true,
-      aiDifficulty: 'expert',
+      aiDifficulty: 'auto',
       aiCheatsEnabled: true,
       cursorScale: 1
     })
@@ -327,7 +330,7 @@ describe('PreferencesRepository', () => {
       lastPlayedDeckId: null,
       enable3dElements: true,
       enableShadows: true,
-      aiDifficulty: 'expert',
+      aiDifficulty: 'auto',
       aiCheatsEnabled: true,
       cursorScale: 1
     })
@@ -345,7 +348,7 @@ describe('PreferencesRepository', () => {
       lastPlayedDeckId: 'deck-123',
       enable3dElements: true,
       enableShadows: true,
-      aiDifficulty: 'expert',
+      aiDifficulty: 'auto',
       aiCheatsEnabled: true,
       cursorScale: 1
     })
@@ -367,34 +370,37 @@ describe('PreferencesRepository', () => {
     })
   })
 
-  it('falls back to Expert for an invalid saved AI difficulty without losing the deck id', async () => {
-    const { filePath, repository } = await createRepository()
-    await writeFile(
-      filePath,
-      JSON.stringify({
-        version: 3,
-        lastPlayedDeckId: 'deck-123',
-        aiDifficulty: 'unknown'
-      }),
-      'utf8'
-    )
+  it.each(['unknown', undefined])(
+    'uses Auto for a saved AI difficulty of %s and keeps the deck id',
+    async (aiDifficulty) => {
+      const { filePath, repository } = await createRepository()
+      await writeFile(
+        filePath,
+        JSON.stringify({
+          version: 3,
+          lastPlayedDeckId: 'deck-123',
+          aiDifficulty
+        }),
+        'utf8'
+      )
 
-    expect(await repository.get()).toEqual({
-      lastPlayedDeckId: 'deck-123',
-      enable3dElements: true,
-      enableShadows: true,
-      aiDifficulty: 'expert',
-      aiCheatsEnabled: true,
-      cursorScale: 1
-    })
-  })
+      expect(await repository.get()).toEqual({
+        lastPlayedDeckId: 'deck-123',
+        enable3dElements: true,
+        enableShadows: true,
+        aiDifficulty: 'auto',
+        aiCheatsEnabled: true,
+        cursorScale: 1
+      })
+    }
+  )
 
   it.each([
     ['hardware', 'easy'],
     ['hardware-v2', 'expert'],
     ['api', 'expert'],
-    ['unknown', 'expert'],
-    [undefined, 'expert']
+    ['unknown', 'auto'],
+    [undefined, 'auto']
   ] as const)(
     'migrates legacy mode %s to %s without losing preferences',
     async (aiMode, aiDifficulty) => {
@@ -434,7 +440,7 @@ describe('PreferencesRepository', () => {
   )
 
   it('accepts all AI difficulties in preferences requests and responses', () => {
-    for (const aiDifficulty of ['easy', 'expert'] as const) {
+    for (const aiDifficulty of ['auto', 'easy', 'expert'] as const) {
       expect(parsePreferencesUpdateRequest({ aiDifficulty })).toEqual({ aiDifficulty })
       expect(parsePreferences({ lastPlayedDeckId: null, aiDifficulty })).toEqual({
         lastPlayedDeckId: null,

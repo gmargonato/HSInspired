@@ -159,6 +159,11 @@ export class MatchHistoryModel {
     this.entries.push(entry)
     return entry
   }
+  /** Empties the append-only log for a restarted match. */
+  clear(): void {
+    this.entries.length = 0
+    this.latestSource.clear()
+  }
   get count(): number {
     return Math.min(this.entries.length, this.capacity)
   }

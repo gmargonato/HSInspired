@@ -1,5 +1,6 @@
 import { Container, Graphics, Sprite, type FederatedPointerEvent } from 'pixi.js'
 import type { AnimationScope } from '../../visual-components/animation/animations'
+import { gsap } from '../../visual-components/animation/animations'
 import { GhostAura } from '../../visual-components/effects/ghost-aura'
 import { applyAnchoredPlacement, applyPlacement } from '../../visual-components/layout'
 import type { GameAssets } from '../../visual-components/assets'
@@ -105,6 +106,38 @@ export class GameMulliganView {
     this.opponentStillChoosingOutline = null
     this.confirmButton?.dispose()
     this.layer.destroy({ children: true })
+  }
+
+  /** Returns the opening selection to its pre-deal state for a restarted match. */
+  reset(): void {
+    for (const [slot, listener] of this.selectionListeners) {
+      if (!slot.destroyed) {
+        gsap.killTweensOf(slot)
+        gsap.killTweensOf(slot.scale)
+        slot.off('pointertap', listener)
+        slot.removeFromParent()
+        slot.destroy({ children: true })
+      }
+    }
+    this.selectionListeners.clear()
+    this.initialSlots.length = 0
+    this.selectedIds.clear()
+    this.confirmationLocked = false
+    this.mulliganInputReady = false
+    this.layer.visible = true
+    this.layer.alpha = 1
+    const overlay = this.layer.getChildByLabel('game.mulligan.dark-overlay')
+    if (overlay) overlay.alpha = 0
+    if (this.announcement) {
+      this.announcement.alpha = 0
+      this.announcement.visible = true
+    }
+    this.confirmButton?.setEnabled(false)
+    if (this.confirmButton) this.confirmButton.visible = false
+    if (this.opponentStillChoosing) this.opponentStillChoosing.visible = false
+    this.confirmMulliganOutline?.setEnabled(false)
+    this.mulliganAnnouncementOutline?.setEnabled(false)
+    this.opponentStillChoosingOutline?.setEnabled(false)
   }
 
   createLayer(): void {
@@ -320,7 +353,7 @@ export class GameMulliganView {
       0
     )
     return completeTimeline(timeline, () => {
-      this.layer.addChild(slot)
+      if (!slot.destroyed && !this.layer.destroyed) this.layer.addChild(slot)
     })
   }
 

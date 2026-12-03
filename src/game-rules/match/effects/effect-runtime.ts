@@ -915,6 +915,18 @@ export class EffectRuntime {
     }
   }
 
+  private actionVfxGroupId(frame: EffectFrame, actionPath: string): string | undefined {
+    const group = this.activeVfxGroup
+    if (
+      group?.frame === frame &&
+      group.paths.some(
+        (path) => actionPath === path || actionPath.startsWith(path + '.')
+      )
+    )
+      return group.id
+    return undefined
+  }
+
   private emit(
     frame: EffectFrame,
     action: string,
@@ -925,6 +937,18 @@ export class EffectRuntime {
     deckToSecret?: EffectDomainEvent['deckToSecret']
   ): void {
     if (this.deriving) return
+    const directVfx =
+      action === 'damage' ||
+      action === 'destroy' ||
+      action === 'freeze' ||
+      action === 'restore'
+        ? this.actionVfxGroupId(frame, actionPath)
+        : undefined
+    const vfxGroupId =
+      directVfx ??
+      (action === 'freeze' && frame.event?.target?.instanceId === data?.target
+        ? frame.event?.vfxGroupId
+        : undefined)
     this.events.push({
       ...makeEffectEvent(
         this.revision,
@@ -934,16 +958,7 @@ export class EffectRuntime {
         frame.event?.type,
         data
       ),
-      ...(this.activeVfxGroup?.frame === frame &&
-      (action === 'damage' ||
-        action === 'destroy' ||
-        action === 'freeze' ||
-        action === 'restore') &&
-      this.activeVfxGroup.paths.some(
-        (path) => actionPath === path || actionPath.startsWith(path + '.')
-      )
-        ? { vfxGroupId: this.activeVfxGroup.id }
-        : {}),
+      ...(vfxGroupId ? { vfxGroupId } : {}),
       ...(cardMovement ? { cardMovement: clonePlain(cardMovement) } : {}),
       ...(cardReveal ? { cardReveal: clonePlain(cardReveal) } : {}),
       ...(deckToSecret ? { deckToSecret: clonePlain(deckToSecret) } : {})
@@ -3390,9 +3405,11 @@ export class EffectRuntime {
       path: string
     ) => void = this.runAction.bind(this)
   ): boolean {
+    let previousActionStart = this.events.length
     for (const [index, action] of actions.entries()) {
       const actionPath = `${path}[${index}]`
       const kind: ResolutionQueueKind = path.includes('.repeat') ? 'repeat' : 'action'
+      const actionStart = this.events.length
       let paused = false
       this.executeQueued(
         actionPath,
@@ -3413,6 +3430,45 @@ export class EffectRuntime {
         kind
       )
       if (paused) return true
+      const previousAction = actions[index - 1]
+      // Damage-and-freeze spells author a single visual on the damage action.
+      if (
+        isRecord(action) &&
+        action.action === 'freeze' &&
+        !action.vfx &&
+        isRecord(previousAction) &&
+        previousAction.action === 'damage' &&
+        previousAction.vfx
+      ) {
+        const damagePath = `${path}[${index - 1}].`
+        const damageGroups = new Map<string, string>()
+        for (const event of this.events.slice(previousActionStart, actionStart)) {
+          if (
+            event.type === 'effect-resolved' &&
+            event.action === 'damage' &&
+            event.sourceInstanceId === frame.source.instanceId &&
+            event.actionPath.startsWith(damagePath) &&
+            event.vfxGroupId &&
+            typeof event.data?.target === 'string'
+          )
+            damageGroups.set(event.data.target, event.vfxGroupId)
+        }
+        for (let i = actionStart; i < this.events.length; i += 1) {
+          const event = this.events[i]!
+          if (
+            event.type !== 'effect-resolved' ||
+            event.action !== 'freeze' ||
+            event.sourceInstanceId !== frame.source.instanceId ||
+            event.actionPath !== actionPath ||
+            event.vfxGroupId ||
+            typeof event.data?.target !== 'string'
+          )
+            continue
+          const group = damageGroups.get(event.data.target)
+          if (group) this.events[i] = { ...event, vfxGroupId: group }
+        }
+      }
+      previousActionStart = actionStart
     }
     return false
   }
@@ -4391,6 +4447,7 @@ export class EffectRuntime {
       type: 'damage-dealt',
       source: frame.source,
       target: ref,
+      vfxGroupId: this.actionVfxGroupId(frame, path),
       controllerId: frame.controllerId,
       targetControllerId: ref.participantId,
       damage: effectiveDamage,
@@ -14227,9 +14284,10 @@ export class EffectRuntime {
                 zone: 'hero' as const
               }
             : null)
-      const finishHeroPowerActivation = (): void => {
+      const finishHeroPowerActivation = (vfxGroupId?: string): void => {
         this.emitSemantic({
           type: 'hero-power-used',
+          vfxGroupId,
           source: {
             instanceId: `${options.participantId}:hero-power`,
             kind: 'hero-power',
@@ -14260,6 +14318,7 @@ export class EffectRuntime {
       // Snapshot the aura for this activation. Paying, counting the use, and
       // firing Inspire stay outside the repeated effect, even if its source dies.
       const effectRepeatCount = this.heroPowerEffectRepeatCount(options.participantId)
+      let lastTargetVfxGroup: string | undefined
       for (let repeat = 0; repeat < effectRepeatCount; repeat += 1) {
         if (
           repeat > 0 &&
@@ -14800,9 +14859,23 @@ export class EffectRuntime {
             break
         }
         this.processDeaths()
+        const damageVfxGroup =
+          reportedTarget &&
+          this.events
+            .slice(effectEventStart)
+            .find(
+              (event): event is EffectDomainEvent =>
+                event.type === 'effect-resolved' &&
+                event.action === 'damage' &&
+                event.sourceInstanceId === source.instanceId &&
+                event.actionPath.startsWith('hero-power.') &&
+                event.data?.target === reportedTarget.instanceId &&
+                event.vfxGroupId !== undefined
+            )?.vfxGroupId
+        if (damageVfxGroup) lastTargetVfxGroup = damageVfxGroup
         // Preserve the established single-resolution event/reporting boundary.
         // Repeated effects report each hit before firing the one Inspire event.
-        if (effectRepeatCount === 1) finishHeroPowerActivation()
+        if (effectRepeatCount === 1) finishHeroPowerActivation(lastTargetVfxGroup)
         if (
           reportedTarget &&
           reportedBefore &&
@@ -14848,16 +14921,7 @@ export class EffectRuntime {
               ? {
                   type: 'character-damaged',
                   source: 'hero-power',
-                  vfxGroupId: this.events
-                    .slice(effectEventStart)
-                    .find(
-                      (event): event is EffectDomainEvent =>
-                        event.type === 'effect-resolved' &&
-                        event.action === 'damage' &&
-                        event.actionPath.startsWith('hero-power.') &&
-                        event.data?.target === reportedTarget.instanceId &&
-                        event.vfxGroupId !== undefined
-                    )?.vfxGroupId,
+                  vfxGroupId: damageVfxGroup ?? undefined,
                   participantId: reportedTarget.participantId,
                   character:
                     reportedTarget.kind === 'hero'
@@ -14886,7 +14950,7 @@ export class EffectRuntime {
           )
         }
       }
-      if (effectRepeatCount > 1) finishHeroPowerActivation()
+      if (effectRepeatCount > 1) finishHeroPowerActivation(lastTargetVfxGroup)
       const summoned = player.board.filter(
         (minion) => !boardBefore.has(minion.instanceId)
       )
@@ -14918,6 +14982,7 @@ export class EffectRuntime {
         events: clonePlain(this.events).filter(
           (event) =>
             event.type !== 'effect-resolved' ||
+            event.action === 'freeze' ||
             event.vfxGroupId !== undefined ||
             (effect.kind === 'damage-all-minions' &&
               event.action === 'damage' &&

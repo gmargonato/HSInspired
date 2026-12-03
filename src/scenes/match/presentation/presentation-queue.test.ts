@@ -10,6 +10,7 @@ import { appendSummonGlow } from './summon-glow'
 import { SUMMON_GLOW_LAYOUT } from './summon-glow-layout'
 import { returnPresentationBatch } from './return-presentation'
 import { PresentationQueue } from './presentation-queue'
+import type { MatchVfxPresenter } from './match-vfx-presenter'
 import { randomSpellPresentationStates } from './random-spell-presentation'
 import type { RemoteCardPlayPreview } from './remote-card-play-preview'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -1887,6 +1888,185 @@ describe('deck addition animation', () => {
 })
 
 describe('VFX match integration', () => {
+  it.each([
+    ['journey_to_ungoro_glacial_shard', 'hero', 'missile'],
+    ['journey_to_ungoro_glacial_shard', 'minion', 'missile'],
+    ['journey_to_ungoro_glacial_shard', 'hero', 'missing'],
+    ['basic_frost_nova', 'board', 'aoe'],
+    ['basic_frostbolt', 'hero', 'missile'],
+    ['classic_blizzard', 'board', 'aoe']
+  ] as const)(
+    'shows %s freeze on %s after %s playback',
+    async (cardId, target, visual) => {
+      const value = board()
+      const scenario = createMatchScenario({ cardId })
+      scenario.confirmBothMulligans()
+      const caster = scenario.match.getState().activePlayerId!
+      const enemy = scenario.participants.find((id) => id !== caster)!
+      scenario.match.dispatch({
+        type: 'dev-set-mana',
+        participantId: caster,
+        available: 10,
+        maximum: 10
+      })
+      scenario.match.dispatch({
+        type: 'dev-summon-minion',
+        participantId: caster,
+        cardId: 'basic_chillwind_yeti'
+      })
+      for (let index = 0; index < 2; index += 1)
+        scenario.match.dispatch({
+          type: 'dev-summon-minion',
+          participantId: enemy,
+          cardId: 'basic_chillwind_yeti'
+        })
+      const session = new GameBoardSession({
+        ...scenario,
+        checkpoint: scenario.match.getCheckpoint()
+      })
+      Object.assign(value, { session })
+      const internal = value as unknown as {
+        vfxPresenter: MatchVfxPresenter
+        resolver: CardAssetResolver
+        heroViews: Map<PlayerId, HeroView>
+        combat: GameCombatPresentation
+        createHeroes(state: OpeningMatchState): void
+        createSummonedMinionView(event: {
+          participantId: PlayerId
+          minion: BoardMinion
+        }): Promise<MinionView>
+        insertLocalMinionView(position: number, view: MinionView): void
+        insertRemoteMinionView(position: number, view: MinionView): void
+        dispatchCommand(command: unknown): ReturnType<GameBoardSession['dispatch']>
+        presentResolutionEvents(
+          events: readonly OpeningMatchEvent[],
+          alreadyPresented?: OpeningMatchEvent
+        ): Promise<void>
+        enqueuePresentation<T>(
+          state: OpeningMatchState,
+          present: () => Promise<T>
+        ): Promise<T>
+        syncHeroAttackability(state: OpeningMatchState, ownerId: PlayerId): void
+        syncBoardMinionPresentation(state: OpeningMatchState): void
+        reconcileEffectMovement(): Promise<void>
+      }
+      const before = session.getState()
+      internal.createHeroes(before)
+      vi.spyOn(internal.resolver, 'loadArtwork').mockResolvedValue(Texture.WHITE)
+      vi.spyOn(internal, 'reconcileEffectMovement').mockResolvedValue()
+      const damage = vi
+        .spyOn(internal.combat, 'showDamageIndicator')
+        .mockReturnValue(null)
+      const minions = new Map<PlayerId, MinionView[]>()
+      for (const player of before.players) {
+        const views = await Promise.all(
+          player.board.map(async (minion, position) => {
+            const view = await internal.createSummonedMinionView({
+              participantId: player.participantId,
+              minion
+            })
+            view.instanceId = minion.instanceId
+            view.ownerId = player.participantId
+            view.cardId = minion.cardId
+            if (view.ownerId === session.localParticipantId)
+              internal.insertLocalMinionView(position, view)
+            else internal.insertRemoteMinionView(position, view)
+            return view
+          })
+        )
+        minions.set(player.participantId, views)
+      }
+      const enemyMinions = minions.get(enemy)!
+      const targets =
+        target === 'hero'
+          ? [internal.heroViews.get(enemy)!]
+          : target === 'minion'
+            ? enemyMinions.slice(0, 1)
+            : enemyMinions
+      const ice = (view: HeroView | MinionView) =>
+        view.getChildByLabel(
+          view instanceof HeroView ? 'hero.frozen' : 'minion.frozen'
+        )!.visible
+      let reachImpact!: () => void
+      let finishVisual!: () => void
+      const impact = new Promise<void>((resolve) => {
+        reachImpact = resolve
+      })
+      const completion = new Promise<void>((resolve) => {
+        finishVisual = resolve
+      })
+      const playback = vi
+        .spyOn(internal.vfxPresenter, 'start')
+        .mockReturnValue(visual === 'missing' ? null : { impact, completion })
+      const command = (index: number) => ({
+        type: 'play-card',
+        participantId: caster,
+        cardInstanceId: before.players.find(
+          (player) => player.participantId === caster
+        )!.hand[index]!.instanceId,
+        ...(cardId === 'journey_to_ungoro_glacial_shard' ? { position: 0 } : {}),
+        ...(target === 'board'
+          ? {}
+          : {
+              targets: [
+                {
+                  kind: target,
+                  participantId: enemy,
+                  ...(target === 'minion'
+                    ? { instanceId: enemyMinions[0]!.instanceId }
+                    : {})
+                }
+              ]
+            })
+      })
+      const result = internal.dispatchCommand(command(0))
+      if (!result.accepted) throw new Error(result.message)
+      // Queue a second freeze on the same target before the first one is visible.
+      const repeat =
+        cardId === 'journey_to_ungoro_glacial_shard' &&
+        target === 'hero' &&
+        visual !== 'missing'
+          ? internal.dispatchCommand(command(1))
+          : undefined
+      if (repeat && !repeat.accepted) throw new Error(repeat.message)
+      const refresh = () => {
+        internal.syncHeroAttackability(session.getState(), enemy)
+        internal.syncBoardMinionPresentation(session.getState())
+      }
+      refresh()
+      expect(targets.map(ice)).toEqual(targets.map(() => false))
+      const present = (accepted: typeof result) =>
+        internal.enqueuePresentation(accepted.state, () =>
+          internal.presentResolutionEvents(
+            accepted.events,
+            accepted.events.find((event) => event.type === 'minion-played')
+          )
+        )
+      const job = present(result)
+      await vi.waitFor(() => expect(playback).toHaveBeenCalledOnce())
+      if (visual !== 'missing') {
+        reachImpact()
+        const damageCount =
+          cardId === 'classic_blizzard' || cardId === 'basic_frostbolt'
+            ? targets.length
+            : 0
+        await vi.waitFor(() => expect(damage).toHaveBeenCalledTimes(damageCount))
+        refresh()
+        expect(targets.map(ice)).toEqual(targets.map(() => false))
+        finishVisual()
+      }
+      await job
+      expect(targets.map(ice)).toEqual(targets.map(() => true))
+      if (repeat?.accepted) {
+        refresh()
+        expect(ice(targets[0]!)).toBe(true)
+        await present(repeat)
+      }
+      expect(ice(minions.get(caster)![0]!)).toBe(false)
+      if (target === 'minion') expect(ice(enemyMinions[1]!)).toBe(false)
+    }
+  )
+
   it.each([
     [true, 'frost-missile-small'],
     [false, 'frost-missile-small'],

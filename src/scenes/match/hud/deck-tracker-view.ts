@@ -29,6 +29,8 @@ export class DeckTrackerView extends Actor {
   private readonly viewport: Container
   private readonly content: Container
   private readonly maskGraphics: Graphics
+  private readonly viewportWidth: number
+  private readonly viewportHeight: number
   private renderSequence = 0
   private scrollOffset = 0
   private centerOffset = 0
@@ -52,6 +54,8 @@ export class DeckTrackerView extends Actor {
 
     const { viewport } = layout
     const { height: viewportHeight, width: viewportWidth } = viewport.size
+    this.viewportWidth = viewportWidth
+    this.viewportHeight = viewportHeight
 
     this.maskGraphics = new Graphics()
       .rect(0, 0, viewportWidth, viewportHeight)
@@ -111,7 +115,7 @@ export class DeckTrackerView extends Actor {
           entries.length *
             (DECK_TRACKER_ROW_LAYOUT.height + DECK_TRACKER_ROW_LAYOUT.gap) -
           DECK_TRACKER_ROW_LAYOUT.gap
-    const viewportHeight = DECK_TRACKER_LAYOUT.viewport.size.height
+    const viewportHeight = this.viewportHeight
     this.centerOffset = Math.max(0, (viewportHeight - contentHeight) / 2)
     this.maxScroll = Math.max(0, contentHeight - viewportHeight)
     this.scrollOffset = 0
@@ -131,8 +135,7 @@ export class DeckTrackerView extends Actor {
   }
 
   private createRow(entry: DeckTrackerEntry, index: number): DeckTrackerRowView {
-    const rowWidth =
-      DECK_TRACKER_LAYOUT.viewport.size.width - DECK_TRACKER_ROW_LAYOUT.inset * 2
+    const rowWidth = this.viewportWidth - DECK_TRACKER_ROW_LAYOUT.inset * 2
     const rowHeight = DECK_TRACKER_ROW_LAYOUT.height
     const row = new Container()
     row.label = `game.deck-tracker.card.${entry.cardId}`

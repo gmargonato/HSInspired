@@ -103,6 +103,7 @@ export type CardEventType = (typeof CARD_EVENT_TYPES)[number]
 
 export const CARD_CONDITIONS = [
   'player-turn',
+  'player-has-not-played-minion-this-turn',
   'card-died-this-game',
   'combo',
   'combo-active',

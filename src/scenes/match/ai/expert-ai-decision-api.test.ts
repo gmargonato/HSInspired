@@ -1,4 +1,4 @@
-import { LOCAL_AI_RESOURCE_PROFILES } from './local-ai-resources'
+import { LOCAL_AI_RESOURCE_PROFILES, resolveLocalAiBudget } from './local-ai-resources'
 import { AiAttentionController, type AiAttention } from './ai-attention-controller'
 import { describe, expect, it, vi } from 'vitest'
 import type {
@@ -4451,7 +4451,7 @@ describe('shared local difficulty resources', () => {
     expect(session.match.getCheckpoint()).toEqual(before)
   })
 
-  it.each(['easy', 'expert'] as const)(
+  it.each(['auto', 'easy', 'expert'] as const)(
     '%s uses the shared worker and cancels/disposes pending work',
     async (difficulty) => {
       const posted: ExpertAiWorkerRequest[] = []
@@ -4469,7 +4469,12 @@ describe('shared local difficulty resources', () => {
         }
       )
       const { session, request } = difficultyFixture()
-      const api = createLocalAiDecisionApi(session, difficulty)
+      const budget = resolveLocalAiBudget(difficulty, {
+        tier: 'rank',
+        rank: 15,
+        seasonKey: '2026-12'
+      })
+      const api = createLocalAiDecisionApi(session, budget)
       try {
         expect(api).toBeInstanceOf(ExpertAiDecisionApi)
         const decision = api.decide(request)
@@ -4477,14 +4482,11 @@ describe('shared local difficulty resources', () => {
         const message = posted.find((entry) => entry.type === 'decide')
         if (!message || message.type !== 'decide')
           throw new Error('Expected worker request.')
-        expect(message.planSearchLimitMs).toBe(
-          LOCAL_AI_RESOURCE_PROFILES[difficulty].planSearchLimitMs
-        )
-        expect(message.replanSearchLimitMs).toBe(
-          LOCAL_AI_RESOURCE_PROFILES[difficulty].replanSearchLimitMs
-        )
+        expect(message.configuredBudget).toEqual(budget)
+        expect(message.planSearchLimitMs).toBe(budget.planSearchLimitMs)
+        expect(message.replanSearchLimitMs).toBe(budget.replanSearchLimitMs)
         expect(message.remainingSearchBudgetMs).toBeLessThanOrEqual(
-          LOCAL_AI_RESOURCE_PROFILES[difficulty].decisionSearchBudgetMs
+          budget.decisionSearchBudgetMs
         )
         const hiddenOpponent = message.checkpoint.state.players.find(
           (player) => player.participantId === session.localParticipantId
@@ -4509,7 +4511,7 @@ describe('shared local difficulty resources', () => {
     const { session, request } = difficultyFixture()
     let now = 0
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
-    const api = createLocalAiDecisionApi(session, 'easy')
+    const api = createLocalAiDecisionApi(session, LOCAL_AI_RESOURCE_PROFILES.easy)
     try {
       now = LOCAL_AI_RESOURCE_PROFILES.easy.searchBudgetMs + 1
       for (const requestId of ['expired-one', 'expired-two']) {

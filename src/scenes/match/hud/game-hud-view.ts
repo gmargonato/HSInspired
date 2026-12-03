@@ -26,6 +26,10 @@ import { Button } from '../../../visual-components/controls/button'
 import { AnimatedOutline } from '../../../visual-components/effects/animated-outline'
 import type { GameAssets } from '../../../visual-components/assets'
 import type { CardAssetResolver } from '../../../visual-components/assets/card-asset-resolver'
+import type { RankMedalTextures } from '../../../visual-components/assets/rank-medals'
+import type { ConstructedRankSnapshot } from '../../../desktop/contracts/ipc/player-stats'
+import { LOCAL_PLAYER_NAME, NameplateView, REMOTE_PLAYER_NAME } from './nameplate-view'
+import { NAMEPLATE_PLACEMENTS } from './nameplate-layout'
 
 type Player = OpeningMatchState['players'][number]
 
@@ -42,7 +46,9 @@ export class GameHudView {
   readonly deckInfoLayer = new Container()
   deckInfo: DeckInfoView | null = null
   readonly turnButtonLayer = new Container()
+  readonly nameplateLayer = new Container()
   readonly deckTracker: DeckTrackerView
+  private nameplates: readonly NameplateView[] = []
   endTurnButton: Button | EndTurnControl | null = null
   private endTurnOutlineTarget: Container | null = null
   private endTurnOutline: AnimatedOutline | null = null
@@ -71,6 +77,9 @@ export class GameHudView {
     this.deckInfoLayer.label = 'game.deck-info-layer'
     this.deckInfoLayer.eventMode = 'none'
     this.turnButtonLayer.label = 'game.turn-button'
+    this.nameplateLayer.label = 'game.nameplates'
+    this.nameplateLayer.eventMode = 'none'
+    this.nameplateLayer.visible = false
     // Keep the HUD container passive so its interactive children (notably the
     // End Turn button) still participate in Pixi hit testing. `none` skips the
     // entire subtree, which makes a rendered/enabled button impossible to
@@ -281,6 +290,33 @@ export class GameHudView {
     if (this.deckTracker.visible) this.deckTracker.update(localDeck)
   }
 
+  /** Builds the two corner plates; rank is shown only in constructed matches. */
+  mountNameplates(config: {
+    readonly rank: ConstructedRankSnapshot | null
+    readonly showRank: boolean
+    readonly medals?: RankMedalTextures
+  }): void {
+    for (const nameplate of this.nameplates) nameplate.destroy({ children: true })
+    const local = new NameplateView({
+      placement: NAMEPLATE_PLACEMENTS.local,
+      name: LOCAL_PLAYER_NAME,
+      ...config
+    })
+    local.label = 'game.nameplate.local'
+    const remote = new NameplateView({
+      placement: NAMEPLATE_PLACEMENTS.remote,
+      name: REMOTE_PLAYER_NAME,
+      ...config
+    })
+    remote.label = 'game.nameplate.remote'
+    this.nameplates = [local, remote]
+    this.nameplateLayer.addChild(local, remote)
+  }
+
+  setNameplateRank(rank: ConstructedRankSnapshot | null, showRank: boolean): void {
+    for (const nameplate of this.nameplates) nameplate.setRank(rank, showRank)
+  }
+
   /**
    * Shows the "Your turn" banner, always centred on the board: it fades in
    * while growing from a small scale up to full size, holds briefly, then fades
@@ -361,6 +397,8 @@ export class GameHudView {
     this.manaLocalTray?.dispose()
     this.manaLocalTray = null
     this.clearYourTurnFlag()
+    this.nameplateLayer.destroy({ children: true })
+    this.nameplates = []
     this.turnLayer.destroy({ children: true })
     this.turnButtonLayer.destroy({ children: true })
   }

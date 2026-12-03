@@ -4,7 +4,7 @@ import { SETTINGS_LAYOUT } from './settings-layout'
 import { GraphicsToggle } from './graphics-toggle'
 import { AiCheatsToggle } from './ai-cheats-toggle'
 import { CursorSizeSlider } from './cursor-size-slider'
-import { AiDifficultySelector } from './ai-difficulty-selector'
+import { AiDifficultySelector, difficultyLabel } from './ai-difficulty-selector'
 import { ResolutionSelector } from './resolution-selector'
 import { BoardCornerSelector, type BoardCornerSelection } from './board-corner-selector'
 import { applyAnchoredPlacement, applyPlacement } from '../../visual-components/layout'
@@ -122,7 +122,7 @@ export class MenuSettingsScene extends SettingsScene {
     await this.waitForFonts()
     if (this.match) {
       this.addReadOnlyLabel(
-        `Difficulty: ${this.match.ai.aiDifficulty === 'easy' ? 'Easy' : 'Expert'}`,
+        `Difficulty: ${difficultyLabel(this.match.ai.aiDifficulty)}`,
         'settings.ai-difficulty-value',
         SETTINGS_LAYOUT.matchAiDifficulty
       )

@@ -8,6 +8,7 @@ export const MATCH_LAYERS = {
   heroes: 30,
   badges: 35,
   hud: 40,
+  nameplate: 41,
   historyRail: 45,
   travel: 50,
   summons: 51,

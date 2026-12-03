@@ -15,6 +15,7 @@ export class DeckSelectionScene extends Scene {
   private readonly deckStore: DeckStore
   private readonly router?: SceneRouter
   private readonly preferencesApi?: PreferencesApi
+  private nextRankCheckAt = 0
 
   constructor(
     deckStore: DeckStore,
@@ -46,7 +47,16 @@ export class DeckSelectionScene extends Scene {
     this.root.addChild(this.view)
   }
 
-  update(_deltaMS: number): void {}
+  update(_deltaMS: number): void {
+    const now = performance.now()
+    if (now < this.nextRankCheckAt) return
+    this.nextRankCheckAt = now + 1_000
+    this.view.refreshRankMedalForSeason()
+  }
+
+  protected override onResume(): void {
+    this.view.refreshRankMedalForSeason()
+  }
 
   /** Re-renders the rank medal after a dev-menu rank override. */
   refreshRank(): void {

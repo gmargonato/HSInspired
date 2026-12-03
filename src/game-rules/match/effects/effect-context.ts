@@ -38,6 +38,8 @@ export interface SemanticEvent {
   readonly target: EntityRef | null
   readonly controllerId: PlayerId | null
   readonly targetControllerId?: PlayerId | null
+  /** Visual for the event's target, inherited by a triggered freeze on that target. */
+  readonly vfxGroupId?: string
   readonly cardId?: CardId
   readonly cardInstanceId?: string
   readonly damage?: number

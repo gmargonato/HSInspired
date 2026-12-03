@@ -1,26 +1,26 @@
-import { GAME_HEIGHT } from '../../../visual-components/layout'
 import { TOP_LEFT, placement } from '../../../visual-components/layout'
+import { NAMEPLATE_TRACKER_BAND } from './nameplate-layout'
 
 /**
  * Geometry for the optional match deck tracker on the left side of the board.
- * The transparent tracker owns the full design-canvas height so its dynamic
- * card rows can be vertically centered as the remaining deck changes.
+ * The tracker owns the vertical band between the two corner nameplates, so a
+ * full 30-card list scrolls inside the band instead of running under them.
  */
 export const DECK_TRACKER_LAYOUT = {
   panel: placement(
-    { x: 10, y: 0 },
-    { width: 250, height: GAME_HEIGHT },
+    { x: 10, y: NAMEPLATE_TRACKER_BAND.top },
+    { width: 250, height: NAMEPLATE_TRACKER_BAND.height },
     {
       anchor: TOP_LEFT,
-      note: 'Transparent row overlay anchored to the left edge of the board.'
+      note: 'Transparent row overlay between the corner nameplates.'
     }
   ),
   viewport: placement(
     { x: 10, y: 0 },
-    { width: 250, height: GAME_HEIGHT },
+    { width: 250, height: NAMEPLATE_TRACKER_BAND.height },
     {
       anchor: TOP_LEFT,
-      note: 'Full-height viewport for dynamic vertical centering and scrolling.'
+      note: 'Bounded viewport for dynamic vertical centering and scrolling.'
     }
   )
 } as const

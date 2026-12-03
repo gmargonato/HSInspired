@@ -363,7 +363,7 @@ export class SceneNavigator implements SceneRouter {
           onRestart: async () => {
             await this.sceneManager.pop(overlay)
             if (gameScene.isLoaded && !gameScene.hasMatchEnded) {
-              await this.navigate(gameScene.createRestartRoute())
+              await gameScene.restartMatchInPlace()
             }
           },
           onConcede: async () => {

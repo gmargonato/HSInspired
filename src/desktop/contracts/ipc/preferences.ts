@@ -12,7 +12,9 @@ export interface Preferences {
   readonly aiCheatsEnabled: boolean
 }
 
-export type AiDifficulty = 'easy' | 'expert'
+export type AiDifficulty = 'auto' | 'easy' | 'expert'
+
+export const DEFAULT_AI_DIFFICULTY: AiDifficulty = 'auto'
 
 export interface PreferencesUpdateRequest {
   readonly lastPlayedDeckId?: string | null
@@ -39,7 +41,7 @@ export function parseLastPlayedDeckId(value: unknown): string | null {
 }
 
 export function parseAiDifficulty(value: unknown): AiDifficulty {
-  if (value === 'easy' || value === 'expert') return value
+  if (value === 'auto' || value === 'easy' || value === 'expert') return value
   throw new Error('Invalid AI difficulty')
 }
 

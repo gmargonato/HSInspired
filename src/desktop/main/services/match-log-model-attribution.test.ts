@@ -13,16 +13,20 @@ import {
 import type { MatchLogRecord } from '../../contracts/ipc/match-logs'
 
 describe('match log model attribution', () => {
-  it.each(['easy', 'expert'])(
+  it.each([
+    ['auto', 30_000, 16_500],
+    ['easy', 10_000, 2_000],
+    ['expert', 60_000, 30_000]
+  ])(
     'records %s difficulty, engine revision and resolved resources',
-    async (aiDifficulty) => {
+    async (aiDifficulty, turnBudgetMs, planSearchLimitMs) => {
       const root = await mkdtemp(join(tmpdir(), 'hsinspired-match-logs-'))
       try {
         const repository = new MatchLogRepository(root)
         await repository.initialize()
         const metadata = {
           aiDifficulty,
-          aiResources: { turnBudgetMs: 60_000, planSearchLimitMs: 30_000 },
+          aiResources: { turnBudgetMs, planSearchLimitMs },
           aiEngine: { modelId: 'hardware-local-v2', policyRevision: 'test-policy' }
         }
         const matchId = await repository.start(7, metadata)
@@ -35,8 +39,8 @@ describe('match log model attribution', () => {
         expect(markdown.toLowerCase()).toContain(aiDifficulty)
         expect(markdown).toContain('test-policy')
         expect(markdown).toContain('hardware-local-v2')
-        expect(markdown).toContain('turn 60s')
-        expect(markdown).toContain('initial plan 30s')
+        expect(markdown).toContain(`turn ${turnBudgetMs / 1000}s`)
+        expect(markdown).toContain(`initial plan ${planSearchLimitMs / 1000}s`)
       } finally {
         await rm(root, { recursive: true, force: true })
       }

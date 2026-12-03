@@ -11,7 +11,9 @@ import {
   matchVisualTextures
 } from './loading/match-visual-resources'
 import { TableView } from './board/table-view'
-import type { Texture } from 'pixi.js'
+import { Graphics, type Texture } from 'pixi.js'
+import { GAME_HEIGHT, GAME_WIDTH } from '../../visual-components/layout'
+import type { RendererLogger } from '../../application/contracts/logger'
 import { TABLE_CORNERS } from '../../visual-components/assets/table-corners'
 import { hasPremiumHeroPortrait } from '../../visual-components/hero-portrait-appearance'
 import { GameLoadingView } from './loading/game-loading-view'
@@ -35,8 +37,15 @@ import {
   type GameBoardAssets,
   type GameLoadingAssets,
   type DeckPresentationAssets,
-  type GameAssets
+  type DeckSelectionAssets,
+  type GameAssets,
+  type HeroAssets
 } from '../../visual-components/assets'
+import {
+  pickRankMedalTextures,
+  type RankMedalTextures
+} from '../../visual-components/assets/rank-medals'
+import type { Deck } from '../../game-rules/decks'
 import { GameBoardView } from './board/game-board-view'
 import { prebuildMinionOutlineShape } from './board/minion-outline-shape'
 import type {
@@ -59,16 +68,23 @@ import { AiTurnController, AI_CONVERSATION_LIMITS } from './ai/ai-turn-controlle
 import { MatchRecorder, logObject } from './history/match-recorder'
 import type { MatchLogsApi } from '../../desktop/contracts/ipc/match-logs'
 import type { WindowAttentionApi } from '../../desktop/contracts/ipc/window-attention'
-import type {
-  PreferencesApi,
-  Preferences
+import {
+  DEFAULT_AI_DIFFICULTY,
+  type PreferencesApi,
+  type Preferences
 } from '../../desktop/contracts/ipc/preferences'
 import type { ExpertDeckStrategyBinding } from '../../game-rules/decks/expert-deck-strategy'
 import type { ExpertAiDecisionApi } from './ai/expert-ai-decision-api'
 import { createLocalAiDecisionApi } from './ai/expert-ai-decision-api'
-import { LOCAL_AI_RESOURCE_PROFILES } from './ai/local-ai-resources'
+import {
+  effectiveLocalAiDifficulty,
+  resolveLocalAiBudget
+} from './ai/local-ai-resources'
 import { EXPERT_AI_POLICY_REVISION } from './ai/expert-ai-worker-protocol'
 import type { AiDecisionApi } from '../../desktop/contracts/ipc/ai'
+
+/** Seconds for each half of the restart dip to black. */
+const RESTART_FADE_SECONDS = 0.28
 
 /** Full-screen route adapter for the first playable opening sequence. */
 export class GameScene extends Scene {
@@ -83,9 +99,22 @@ export class GameScene extends Scene {
   private loadingTable?: TableView
   private expertAiApi: ExpertAiDecisionApi | null = null
   private recorder?: MatchRecorder
-  private readonly rewardMatchId = crypto.randomUUID()
+  private rewardMatchId = crypto.randomUUID()
   private matchEnded = false
   private controls3dEnabled = false
+  /** Route, decks, and warmed resources kept for in-place match restarts. */
+  private activeMatchRoute: GameRoute | null = null
+  private resolvedDecks: readonly Deck[] | null = null
+  private matchAssets: {
+    readonly gameAssets: GameAssets
+    readonly healingAssets: HealingAssets
+    readonly controlAssets?: MatchControlAssets
+    readonly heroAssets: HeroAssets
+    readonly rankMedals?: RankMedalTextures
+  } | null = null
+  private deckStrategy: ExpertDeckStrategyBinding | undefined
+  private windowStateListenersAttached = false
+  private restarting = false
 
   get are3dElementsEnabled(): boolean {
     return this.controls3dEnabled
@@ -250,6 +279,7 @@ export class GameScene extends Scene {
         throw new Error(`The selected deck ${participant.deckId} is unavailable.`)
       return deck
     })
+    this.resolvedDecks = decks
     this.logger?.info(
       '[GameScene] decks resolved',
       decks.map((d) => `${d.id} â€” ${d.heroId}`)
@@ -257,78 +287,27 @@ export class GameScene extends Scene {
 
     const aiPreferences = await this.readMatchPreferences()
     this.activeAiSettings = {
-      aiDifficulty: aiPreferences.aiDifficulty,
+      aiDifficulty: effectiveLocalAiDifficulty(
+        aiPreferences.aiDifficulty,
+        this.route.mode
+      ),
       aiCheatsEnabled: aiPreferences.aiCheatsEnabled
     }
-    const aiDifficulty = aiPreferences.aiDifficulty
     const profileId = this.route.curatedOpponent?.expertStrategyProfileId
     const aiParticipantId = this.route.setup.participants.find(
       (participant) => participant.controllerKind === 'ai'
     )?.participantId
-    const deckStrategy: ExpertDeckStrategyBinding | undefined =
+    this.deckStrategy =
       !this.route.mode && profileId && aiParticipantId
         ? { participantId: aiParticipantId, profileId, version: 1 }
         : undefined
-    const matchRoute: GameRoute = {
+    this.activeMatchRoute = {
       ...this.route,
       setup: {
         ...this.route.setup,
         aiHeroPowerBonusEnabled: aiPreferences.aiCheatsEnabled
       }
     }
-    this.recorder = new MatchRecorder(
-      this.matchLogs,
-      logObject({
-        mode: this.route.mode ?? 'standard',
-        ...(this.route.curatedOpponent
-          ? { curatedOpponent: this.route.curatedOpponent }
-          : {}),
-        aiRuntimeSettings: { ...AI_CONVERSATION_LIMITS },
-        aiDifficulty,
-        aiResources: LOCAL_AI_RESOURCE_PROFILES[aiDifficulty],
-        aiEngine: {
-          modelId: 'hardware-local-v2',
-          policyRevision: EXPERT_AI_POLICY_REVISION
-        },
-        expertDeckStrategy: {
-          enabled: true,
-          applied: Boolean(deckStrategy),
-          profileId: deckStrategy?.profileId ?? null,
-          version: deckStrategy?.version ?? null,
-          deckId: this.route.curatedOpponent?.deckId ?? null
-        },
-        aiHeroPowerBonusEnabled: matchRoute.setup.aiHeroPowerBonusEnabled
-      }),
-      this.reportLogError
-    )
-    window.addEventListener('focus', this.recordWindowFocus)
-    window.addEventListener('blur', this.recordWindowBlur)
-    document.addEventListener('visibilitychange', this.recordVisibilityChange)
-    this.recordWindowState('initial')
-    const aiLogger = this.recorder.logger(
-      this.logger ?? {
-        info: () => undefined,
-        warn: () => undefined,
-        error: () => undefined
-      }
-    )
-    const aiSession = new GameBoardSession({
-      setup: matchRoute.setup,
-      decks,
-      opponentStrategy: this.route.curatedOpponent?.strategy,
-      opponentDeckStrategy: deckStrategy,
-      recorder: this.recorder
-    })
-    const aiApi =
-      this.localAiOverride ??
-      (this.expertAiApi = createLocalAiDecisionApi(aiSession, aiDifficulty))
-    const aiController = new AiTurnController({
-      api: aiApi,
-      candidates: this.expertAiApi ?? undefined,
-      session: aiSession,
-      logger: aiLogger,
-      recorder: this.recorder
-    })
 
     await this.reportLoading(0.08, 'Loading game assets')
     const gameAssets = await this.assetScope.acquire<GameAssets>(ASSET_BUNDLE_IDS.game)
@@ -349,6 +328,21 @@ export class GameScene extends Scene {
         ASSET_BUNDLE_IDS.deckPresentation
       )
     const heroAssets = { ...deckPresentationAssets, ...gameAssets }
+    const rankMedals =
+      this.route.mode === undefined
+        ? pickRankMedalTextures(
+            await this.assetScope.acquire<DeckSelectionAssets>(
+              ASSET_BUNDLE_IDS.deckSelection
+            )
+          )
+        : undefined
+    this.matchAssets = {
+      gameAssets,
+      healingAssets,
+      controlAssets,
+      heroAssets,
+      rankMedals
+    }
     await this.playerStatsStore.load()
     const local = this.route.setup.participants.find(
       (p) => p.controllerKind === 'human'
@@ -440,8 +434,32 @@ export class GameScene extends Scene {
       this.logger?.warn('[GameScene] projectile warm-up failed', error)
     }
     await this.reportLoading(0.46, 'Building game board')
-    this.view = new GameBoardView({
-      controlAssets,
+    await this.buildBoardView()
+  }
+
+  /**
+   * Creates the match session, AI runtime, and board view for the active route.
+   * Shared by the initial scene load and in-place restarts, which reuse the
+   * scene's warmed assets instead of re-acquiring and re-uploading them.
+   */
+  private async buildBoardView(): Promise<void> {
+    const route = this.activeMatchRoute
+    const decks = this.resolvedDecks
+    const assets = this.matchAssets
+    if (!route || !decks || !assets) {
+      const missing = [
+        route ? null : 'route',
+        decks ? null : 'decks',
+        assets ? null : 'assets'
+      ].filter((value): value is string => value !== null)
+      throw new Error(`Match resources are not ready (missing: ${missing.join(', ')}).`)
+    }
+
+    const runtime = this.createMatchRuntime()
+    this.attachWindowStateListeners()
+    this.recordWindowState('initial')
+    const view = new GameBoardView({
+      controlAssets: assets.controlAssets,
       tableAssets: this.tableAssets,
       cornerId: this.selectedCorner,
       onLoadProgress: (progress) =>
@@ -449,17 +467,18 @@ export class GameScene extends Scene {
           0.46 + progress * 0.52,
           progress >= 0.4 ? 'Preparing card artwork' : 'Preparing card visuals'
         ),
-      route: matchRoute,
+      route,
       decks,
-      gameAssets,
-      healingAssets,
-      heroAssets,
+      gameAssets: assets.gameAssets,
+      healingAssets: assets.healingAssets,
+      heroAssets: assets.heroAssets,
       playerStats: this.playerStatsStore,
+      rankMedals: assets.rankMedals,
       renderer: this.appInstance.renderer,
       cursor: this.sceneManager.cursor,
-      logger: aiLogger,
-      ai: aiApi,
-      aiRuntime: { session: aiSession, controller: aiController },
+      logger: runtime.logger,
+      ai: runtime.api,
+      aiRuntime: { session: runtime.session, controller: runtime.controller },
       windowAttention: this.windowAttention,
       onMatchEnded: (event) => this.recordMatchResult(event),
       onMatchComplete: () => this.router?.navigate(this.createExitRoute()),
@@ -467,16 +486,100 @@ export class GameScene extends Scene {
     })
     this.logger?.info('[GameScene] GameBoardView created')
     try {
-      await this.view.mount()
+      await view.mount()
+      this.view = view
       this.logger?.info('[GameScene] view mounted')
-      this.root.addChildAt(this.view, 0)
+      this.root.addChildAt(view, 0)
       this.logger?.info('[GameScene] view added to root')
     } catch (error) {
       this.logger?.error('[GameScene] view mount failed', error)
-      this.view.dispose()
-      this.view = null
+      view.dispose()
       throw error
     }
+  }
+
+  /** Builds the engine session, AI runtime, and recorder for the active route. */
+  private createMatchRuntime(): {
+    readonly session: GameBoardSession
+    readonly controller: AiTurnController
+    readonly api: AiDecisionApi
+    readonly logger: RendererLogger
+  } {
+    const route = this.activeMatchRoute
+    const decks = this.resolvedDecks
+    const aiDifficulty = this.activeAiSettings?.aiDifficulty
+    if (!route || !decks || !aiDifficulty) {
+      const missing = [
+        route ? null : 'route',
+        decks ? null : 'decks',
+        aiDifficulty ? null : 'aiDifficulty'
+      ].filter((value): value is string => value !== null)
+      throw new Error(`Match resources are not ready (missing: ${missing.join(', ')}).`)
+    }
+
+    const aiResources = resolveLocalAiBudget(
+      aiDifficulty,
+      aiDifficulty === 'auto' ? this.playerStatsStore.getRank() : undefined
+    )
+    const recorder = new MatchRecorder(
+      this.matchLogs,
+      logObject({
+        mode: this.route.mode ?? 'standard',
+        ...(this.route.curatedOpponent
+          ? { curatedOpponent: this.route.curatedOpponent }
+          : {}),
+        aiRuntimeSettings: { ...AI_CONVERSATION_LIMITS },
+        aiDifficulty,
+        aiResources,
+        aiEngine: {
+          modelId: 'hardware-local-v2',
+          policyRevision: EXPERT_AI_POLICY_REVISION
+        },
+        expertDeckStrategy: {
+          enabled: true,
+          applied: Boolean(this.deckStrategy),
+          profileId: this.deckStrategy?.profileId ?? null,
+          version: this.deckStrategy?.version ?? null,
+          deckId: this.route.curatedOpponent?.deckId ?? null
+        },
+        aiHeroPowerBonusEnabled: route.setup.aiHeroPowerBonusEnabled
+      }),
+      this.reportLogError
+    )
+    this.recorder = recorder
+    const logger = recorder.logger(
+      this.logger ?? {
+        info: () => undefined,
+        warn: () => undefined,
+        error: () => undefined
+      }
+    )
+    const session = new GameBoardSession({
+      setup: route.setup,
+      decks,
+      opponentStrategy: this.route.curatedOpponent?.strategy,
+      opponentDeckStrategy: this.deckStrategy,
+      recorder
+    })
+    const api =
+      this.localAiOverride ??
+      (this.expertAiApi = createLocalAiDecisionApi(session, aiResources))
+    const controller = new AiTurnController({
+      api,
+      candidates: this.expertAiApi ?? undefined,
+      session,
+      logger,
+      recorder
+    })
+    return { session, controller, api, logger }
+  }
+
+  private attachWindowStateListeners(): void {
+    if (this.windowStateListenersAttached) return
+    this.windowStateListenersAttached = true
+    window.addEventListener('focus', this.recordWindowFocus)
+    window.addEventListener('blur', this.recordWindowBlur)
+    document.addEventListener('visibilitychange', this.recordVisibilityChange)
   }
 
   private async readMatchPreferences(): Promise<Preferences> {
@@ -486,7 +589,7 @@ export class GameScene extends Scene {
     if (!preferences)
       return {
         lastPlayedDeckId: null,
-        aiDifficulty: 'expert',
+        aiDifficulty: DEFAULT_AI_DIFFICULTY,
         cursorScale: 1,
         enable3dElements: true,
         enableShadows: true,
@@ -496,12 +599,12 @@ export class GameScene extends Scene {
       return await preferences.get()
     } catch (error) {
       this.logger?.warn(
-        '[GameScene] AI difficulty preference unavailable; using Expert.',
+        '[GameScene] AI difficulty preference unavailable; using Auto.',
         error
       )
       return {
         lastPlayedDeckId: null,
-        aiDifficulty: 'expert',
+        aiDifficulty: DEFAULT_AI_DIFFICULTY,
         cursorScale: 1,
         enable3dElements: true,
         enableShadows: true,
@@ -670,16 +773,102 @@ export class GameScene extends Scene {
     this.view.concede()
   }
 
-  createRestartRoute(): AppRoute {
+  /**
+   * Restarts the current match in place: a fresh seed and mulligan against the
+   * already-warmed board, with a short dip to black instead of a scene reload.
+   */
+  async restartMatchInPlace(): Promise<void> {
+    if (this.restarting || !this.isLoaded) return
+    if (!this.activeMatchRoute || !this.view) return
     const arenaRun = this.arenaStore.getSnapshot()
     if (this.route.mode === 'arena' && arenaRun && isArenaRunComplete(arenaRun)) {
-      return { id: 'arena' }
+      await this.router?.navigate({ id: 'arena' })
+      return
     }
+
+    this.restarting = true
+    const restoreCursor = this.sceneManager.cursor?.suppressVisibility()
+    const fade = this.createRestartFadeOverlay()
+    try {
+      await this.fadeRestartOverlay(fade, 1)
+      this.activeMatchRoute = createRestartGameRoute(
+        this.activeMatchRoute,
+        this.nextMatchSeed()
+      )
+      this.rewardMatchId = crypto.randomUUID()
+      this.recorder?.finish('abandoned')
+      this.expertAiApi?.dispose()
+      this.expertAiApi = null
+      this.matchEnded = false
+      this.statisticsAttempted = false
+      this.opponentLeftShown = false
+      const runtime = this.createMatchRuntime()
+      const view = this.view
+      await view.restartMatch(runtime)
+      await Promise.all([
+        this.fadeRestartOverlay(fade, 0),
+        view.presentRestartedMulliganIntro()
+      ])
+      fade.destroy()
+      await view.dealRestartedMulligan()
+      this.logger?.info('[GameScene] match restarted in place')
+    } catch (error) {
+      this.logger?.error(
+        '[GameScene] in-place restart failed; rebuilding the board',
+        error
+      )
+      await this.rebuildAfterRestartFailure(fade)
+    } finally {
+      if (!fade.destroyed) fade.destroy()
+      this.restarting = false
+      restoreCursor?.()
+    }
+  }
+
+  /** Full rebuild used only if the in-place reset throws, so play is never stuck. */
+  private async rebuildAfterRestartFailure(fade: Graphics): Promise<void> {
+    if (this.view) {
+      this.root.removeChild(this.view)
+      this.view.dispose()
+      this.view = null
+    }
+    this.recorder?.finish('abandoned')
+    this.expertAiApi?.dispose()
+    this.expertAiApi = null
+    await this.fadeRestartOverlay(fade, 0).catch(() => undefined)
+    if (!fade.destroyed) fade.destroy()
+    await this.buildBoardView()
+    await this.playOpeningReveal()
+  }
+
+  private createRestartFadeOverlay(): Graphics {
+    const overlay = new Graphics()
+    overlay.label = 'game.restart-fade'
+    overlay.rect(0, 0, GAME_WIDTH, GAME_HEIGHT)
+    overlay.fill({ color: 0x000000 })
+    overlay.eventMode = 'static'
+    overlay.alpha = 0
+    this.root.addChild(overlay)
+    return overlay
+  }
+
+  private fadeRestartOverlay(overlay: Graphics, alpha: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      this.tweenTo(overlay, {
+        alpha,
+        duration: RESTART_FADE_SECONDS,
+        ease: 'power2.inOut',
+        onComplete: resolve,
+        onInterrupt: resolve
+      })
+    })
+  }
+
+  private nextMatchSeed(): number {
     let seed = createMatchSeed()
-    if (this.route.setup.seed !== undefined && seed === this.route.setup.seed) {
-      seed = (seed + 1) >>> 0
-    }
-    return createRestartGameRoute(this.route, seed)
+    const previous = this.activeMatchRoute?.setup.seed
+    if (previous !== undefined && seed === previous) seed = (seed + 1) >>> 0
+    return seed
   }
 
   createExitRoute(): AppRoute {
@@ -727,6 +916,7 @@ export class GameScene extends Scene {
     window.removeEventListener('focus', this.recordWindowFocus)
     window.removeEventListener('blur', this.recordWindowBlur)
     document.removeEventListener('visibilitychange', this.recordVisibilityChange)
+    this.windowStateListenersAttached = false
     this.recorder?.finish('abandoned')
     this.expertAiApi?.dispose()
     this.expertAiApi = null

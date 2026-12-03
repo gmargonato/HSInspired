@@ -340,6 +340,7 @@ const RUNTIME_CAPABILITY_NAMES: Readonly<Record<CapabilityFamily, readonly strin
     ],
     condition: [
       'player-turn',
+      'player-has-not-played-minion-this-turn',
       'card-died-this-game',
       'board-has-minion-count',
       'event-player-had-minion-count',

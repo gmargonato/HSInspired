@@ -3,6 +3,7 @@ import { cthunSnapshot } from '../cthun'
 import { spellDamageBonus } from '../spell-damage'
 import { HERO_CATALOG } from '../../content/heroes'
 import {
+  CARD_CATALOG,
   cardHasTribe,
   cardHasClass,
   isCardAllowedForClass,
@@ -1034,6 +1035,13 @@ export class EffectQueries {
     switch (condition.type) {
       case 'player-turn':
         return this.context.draft.activePlayerId === player.participantId
+      case 'player-has-not-played-minion-this-turn':
+        return (
+          this.context.draft.activePlayerId === player.participantId &&
+          !(this.context.draft.history?.cardsPlayedThisTurn ?? []).some(
+            (cardId) => CARD_CATALOG.get(cardId)?.type === 'Minion'
+          )
+        )
       case 'board-has-minion-count':
         return this.compare(
           this.context.draft.players.reduce(

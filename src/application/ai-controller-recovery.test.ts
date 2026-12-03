@@ -700,20 +700,21 @@ describe('local decision controller recovery', () => {
     }
   })
   it('accepts extra targets on a targeted play without format repair', async () => {
+    const target = { kind: 'hero', participantId: 'ai' } as const
     legal.commands = [
       {
         type: 'play-card',
         participantId: 'ai',
         cardInstanceId: 'ai-player:deck:18',
         position: 0,
-        targets: [{ kind: 'hero', participantId: 'human' }]
+        targets: [target]
       },
       {
         type: 'play-card',
         participantId: 'ai',
         cardInstanceId: 'ai-player:deck:18',
         position: 1,
-        targets: [{ kind: 'hero', participantId: 'human' }]
+        targets: [target]
       },
       { type: 'end-turn', participantId: 'ai' }
     ]
@@ -729,11 +730,11 @@ describe('local decision controller recovery', () => {
         intent: {
           type: 'play-card',
           source: 'ai-player:deck:18',
-          targets: ['human:hero', 'human-player:deck:29'],
+          targets: ['ai:hero', 'human-player:deck:29'],
           position: null,
           option: null
         },
-        expectedResult: 'Damage the hero.',
+        expectedResult: 'Restore health to the AI hero.',
         planUpdate: null
       }
     })
@@ -744,7 +745,8 @@ describe('local decision controller recovery', () => {
         command: {
           type: 'play-card',
           cardInstanceId: 'ai-player:deck:18',
-          position: 0
+          position: 0,
+          targets: [target]
         }
       })
       expect(requests).toHaveLength(2)

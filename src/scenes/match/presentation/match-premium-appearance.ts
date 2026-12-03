@@ -44,6 +44,13 @@ export class MatchPremiumAppearance {
     private readonly purchased: (cardId: string) => boolean
   ) {}
 
+  /** Drops every tracked appearance for a restarted match. */
+  reset(): void {
+    this.instances.clear()
+    this.heroPowers.clear()
+    this.premiumStartingDecks.clear()
+  }
+
   inherit(
     card: CardAppearanceIdentity,
     sourceId: string,

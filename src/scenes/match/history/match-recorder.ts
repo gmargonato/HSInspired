@@ -60,7 +60,7 @@ export class MatchRecorder {
     data: unknown,
     decisionId = this.decisionId
   ): void {
-    if (this.failed) return
+    if (this.failed || this.finished) return
     try {
       const record = {
         stream,

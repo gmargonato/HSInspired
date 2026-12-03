@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { asClassId, type DeckClass } from '../game-rules/content/cards'
 import {
   createEmptyClassWinTotals,
@@ -6,6 +6,8 @@ import {
   type PlayerStatsSnapshot
 } from '../desktop/contracts/ipc/player-stats'
 import { PersistentPlayerStatsStore } from './player-stats-store'
+import { createSeasonKey } from '../game-rules/ranking/constructed-ranking'
+import { resolveLocalAiBudget } from '../scenes/match/ai/local-ai-resources'
 import { PersistentProgressionStore } from './progression-store'
 import type {
   ProgressionApi,
@@ -19,10 +21,11 @@ import {
 describe('PersistentPlayerStatsStore', () => {
   it('loads once and updates its cached total after recording a win', async () => {
     let getCalls = 0
+    const seasonKey = createSeasonKey(new Date())
     let snapshot: PlayerStatsSnapshot = {
       winsByClass: { ...createEmptyClassWinTotals(), Mage: 7 },
       tavernBrawlWins: 2,
-      rank: { tier: 'rank', rank: 25, seasonKey: '2026-09' }
+      rank: { tier: 'rank', rank: 25, seasonKey }
     }
     const api: PlayerStatsApi = {
       pendingSeasonReward: async () => null,
@@ -57,7 +60,7 @@ describe('PersistentPlayerStatsStore', () => {
           ...snapshot,
           rank:
             request.result === 'win'
-              ? { tier: 'rank', rank: 24, seasonKey: '2026-09' }
+              ? { tier: 'rank', rank: 24, seasonKey }
               : snapshot.rank
         }
         return snapshot
@@ -77,6 +80,49 @@ describe('PersistentPlayerStatsStore', () => {
     ).toEqual(snapshot.rank)
     expect(store.getRank()).toMatchObject({ tier: 'rank', rank: 24 })
     expect(getCalls).toBe(1)
+  })
+
+  it('projects the new season rank from a loaded snapshot for the medal and Auto', async () => {
+    const saved: PlayerStatsSnapshot = {
+      winsByClass: createEmptyClassWinTotals(),
+      tavernBrawlWins: 0,
+      rank: { tier: 'legend', legendRank: 3, seasonKey: '2026-12' }
+    }
+    const get = vi.fn(async () => saved)
+    const unexpectedCall = async (): Promise<never> => {
+      throw new Error('Reading rank should not call mutation APIs')
+    }
+    const store = new PersistentPlayerStatsStore(() => ({
+      get,
+      pendingSeasonReward: unexpectedCall,
+      claimSeasonReward: unexpectedCall,
+      acknowledgeSeasonReward: unexpectedCall,
+      recordWin: unexpectedCall,
+      recordTavernBrawlWin: unexpectedCall,
+      recordConstructedResult: unexpectedCall
+    }))
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 31, 23, 59, 59))
+      await store.load()
+      expect(store.getRank()).toEqual(saved.rank)
+      const existingMatchBudget = resolveLocalAiBudget('auto', store.getRank())
+
+      vi.setSystemTime(new Date(2027, 0, 1))
+      const currentRank = store.getRank()
+      expect(currentRank).toEqual({ tier: 'rank', rank: 25, seasonKey: '2027-01' })
+      expect(resolveLocalAiBudget('auto', currentRank).turnBudgetMs).toBe(10_000)
+      expect(existingMatchBudget.turnBudgetMs).toBe(60_000)
+      expect(saved.rank).toEqual({
+        tier: 'legend',
+        legendRank: 3,
+        seasonKey: '2026-12'
+      })
+      expect(get).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

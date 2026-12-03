@@ -6,7 +6,10 @@ import {
   type PlayerStatsApi,
   type PlayerStatsSnapshot
 } from '../desktop/contracts/ipc/player-stats'
-import { createInitialRankState } from '../game-rules/ranking/constructed-ranking'
+import {
+  applySeasonReset,
+  createInitialRankState
+} from '../game-rules/ranking/constructed-ranking'
 import type { PlayerStatsStore } from './contracts/player-stats-store'
 import type { SeasonRewardReceipt } from '../desktop/contracts/ipc/player-stats'
 
@@ -56,7 +59,7 @@ export class PersistentPlayerStatsStore implements PlayerStatsStore {
   }
 
   getRank(): ConstructedRankSnapshot {
-    return this.snapshot.rank
+    return applySeasonReset(this.snapshot.rank)
   }
 
   pendingSeasonReward(): Promise<SeasonRewardReceipt | null> {

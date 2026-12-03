@@ -65,6 +65,7 @@ export class DeckSelectionView extends Container {
   private rankBannerSprite!: Sprite
   private rankMedalNumber!: Text
   private rankMedalAssets: DeckSelectionAssets | null = null
+  private rankMedalSeasonKey: string | null = null
 
   constructor(
     private readonly deckStore: DeckStore,
@@ -150,9 +151,12 @@ export class DeckSelectionView extends Container {
     this.refreshRankMedalNumber(rank)
   }
 
-  /** Re-seats the medal after a dev-menu rank override. */
-  refreshRankMedal(): void {
+  refreshRankMedalForSeason(): void {
     const rank = this.playerStatsStore.getRank()
+    if (rank.seasonKey !== this.rankMedalSeasonKey) this.refreshRankMedal(rank)
+  }
+
+  refreshRankMedal(rank = this.playerStatsStore.getRank()): void {
     if (!this.rankMedalAssets) return
     this.rankMedalSprite.texture = getRankMedalTexture(this.rankMedalAssets, rank)
     this.applyRankMedal(rank)
@@ -160,6 +164,7 @@ export class DeckSelectionView extends Container {
   }
 
   private applyRankMedal(rank: ConstructedRankSnapshot): void {
+    this.rankMedalSeasonKey = rank.seasonKey
     this.rankBannerSprite.visible = rank.tier !== 'legend'
     applyAnchoredPlacement(this.rankMedalSprite, DECK_SELECTION_LAYOUT.rankMedal)
     applyAnchoredPlacement(

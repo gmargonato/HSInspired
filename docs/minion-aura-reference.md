@@ -113,8 +113,8 @@ Prophet Velen, Steamwheedle Sniper, Jungle Moonkin, Animated Armor, Fallen Hero,
 Wilfred Fizzlebang, Bolf Ramshield, Cloaked Huntress, Blackwater Pirate and Mayor
 Noggenfogger: none has the native AURA tag. Self-buffs, Enrage, the Tar minions,
 ordinary Spell Damage and triggered abilities also do not imply this glow.
-Pint-Sized Summoner demonstrates the reverse: it has the tag even though our
-rules express its discount through a turn trigger instead of an aura action.
+Pint-Sized Summoner has the tag and uses a cost aura that applies until its
+controller plays their first minion of the turn.
 
 `auraVisual` is optional, validated boolean content metadata, separate from
 gameplay effects. Missing means false; new cards require an explicit eligibility

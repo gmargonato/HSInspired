@@ -1221,6 +1221,58 @@ describe('safe card audit batch', () => {
     f.play('mean_streets_of_gadgetzan_lunar_visions')
     expect(f.player().hand.map((c) => c.currentCost)).toEqual([0, 0])
   })
+  it('discounts the first minion played after Piloted Shredder summons Pint-Sized Summoner', () => {
+    const f = fixture(72)
+    const shredder = f.summon('goblins_vs_gnomes_piloted_shredder')
+    const yeti = f.summon('basic_chillwind_yeti', f.foe)
+    f.cycle()
+    const first = f.add('naxxramas_sludge_belcher')
+    const second = f.add('naxxramas_sludge_belcher')
+    const opponentBelcher = f.add('naxxramas_sludge_belcher', f.foe)
+    const mirrorImage = f.add('basic_mirror_image')
+    const cost = (id: string, participantId = f.me) =>
+      f.player(participantId).hand.find((card) => card.instanceId === id)?.currentCost
+
+    expect(cost(first)).toBe(5)
+    f.attack(shredder, yeti)
+    const summoner = f
+      .player()
+      .board.find((minion) => minion.cardId === 'classic_pint_sized_summoner')!
+    expect(summoner).toBeDefined()
+    expect(cost(first)).toBe(4)
+    expect(cost(mirrorImage)).toBe(1)
+    expect(cost(opponentBelcher, f.foe)).toBe(5)
+
+    f.playInstance(mirrorImage)
+    expect(cost(first)).toBe(4)
+    expect(cost(second)).toBe(4)
+    f.mana(4)
+    f.playInstance(first, [], f.me, false)
+    expect(f.player().mana.available).toBe(0)
+    expect(cost(second)).toBe(5)
+
+    f.end()
+    expect(cost(second)).toBe(5)
+    f.end(f.foe)
+    expect(cost(second)).toBe(4)
+    f.play('classic_silence', [f.target(summoner.instanceId, f.me)])
+    expect(cost(second)).toBe(5)
+  })
+
+  it('counts a Pint-Sized Summoner played from hand as the first minion', () => {
+    const f = fixture()
+    const belcher = f.add('naxxramas_sludge_belcher')
+    const cost = () =>
+      f.player().hand.find((card) => card.instanceId === belcher)?.currentCost
+
+    f.play('classic_pint_sized_summoner')
+    expect(cost()).toBe(5)
+    f.cycle()
+    expect(cost()).toBe(4)
+    f.command({ type: 'dev-clear-zone', participantId: f.me, zone: 'board' })
+    expect(cost()).toBe(5)
+  })
+
   const widows = [
     'knights_of_the_frozen_throne_corpse_widow',
     ...stitched
